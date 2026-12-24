@@ -261,6 +261,7 @@ jobs:
       - name: Create and start Android emulator (newest image with MULTI_PROFILE WebView)
         run: |
           set -euo pipefail
+          set -x
           ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           export ANDROID_HOME
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
@@ -270,10 +271,26 @@ jobs:
           if [ ! -x "$AVDMANAGER" ]; then AVDMANAGER="$(command -v avdmanager)"; fi
           EMULATOR="$ANDROID_HOME/emulator/emulator"
           if [ ! -x "$EMULATOR" ]; then EMULATOR="$(command -v emulator)"; fi
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
-          echo "no" | "$AVDMANAGER" create avd -n spike-api35 -k "system-images;android-35;google_apis;x86_64" --force
-          nohup "$EMULATOR" -avd spike-api35 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > emulator.log 2>&1 < /dev/null &
+          SDKMANAGER_LOG=sdkmanager.log
+          AVDMANAGER_LOG=avdmanager.log
+          EMULATOR_LOG=emulator.log
+          print_emulator_diagnostics() {
+            rc=$?
+            echo "::group::Android emulator setup diagnostics (exit $rc)"
+            for f in "$SDKMANAGER_LOG" "$AVDMANAGER_LOG" "$EMULATOR_LOG"; do
+              if [ -f "$f" ]; then
+                echo "===== tail -n 100 $f ====="
+                tail -n 100 "$f" || true
+              fi
+            done
+            echo "::endgroup::"
+            exit "$rc"
+          }
+          trap print_emulator_diagnostics ERR
+          ( yes | "$SDKMANAGER" --licenses ) 2>&1 | tee "$SDKMANAGER_LOG" >/dev/null || true
+          "$SDKMANAGER" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64" 2>&1 | tee -a "$SDKMANAGER_LOG"
+          echo "no" | "$AVDMANAGER" create avd -n spike-api35 -k "system-images;android-35;google_apis;x86_64" --force 2>&1 | tee "$AVDMANAGER_LOG"
+          nohup "$EMULATOR" -avd spike-api35 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > "$EMULATOR_LOG" 2>&1 < /dev/null &
           timeout 600 adb wait-for-device
           for i in $(seq 1 300); do
             if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
@@ -406,5 +423,7 @@ jobs:
             results/nsh-version.txt
             webviewupdate.txt
             emulator.log
+            sdkmanager.log
+            avdmanager.log
             probe-server.log
           if-no-files-found: ignore

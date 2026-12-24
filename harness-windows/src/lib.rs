@@ -310,7 +310,7 @@ pub fn App() -> impl IntoElement {
                                     popup_mode.set("second-view".to_owned());
                                     log::warn!("popup mode second-view requested; stock NSH v0.11.0 blocks NewWindowRequested");
                                     status.set(
-                                        "second-view requested: popup handoff unavailable in stock NSH v0.11.0",
+                                        "second-view requested: popup handoff unavailable in stock NSH v0.11.0".to_owned(),
                                     );
                                 } else {
                                     popup_mode.set("blocked".to_owned());
