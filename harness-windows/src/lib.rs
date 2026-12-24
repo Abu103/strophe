@@ -225,7 +225,7 @@ pub fn App() -> impl IntoElement {
             .map(|site| site.id.as_str())
             .unwrap_or("Site-?");
         format!(
-            "One Ring Spike 0 Harness | {} | {} | popup={}",
+            "Strophe Spike 0 Harness | {} | {} | popup={}",
             active,
             if banner.get().is_empty() {
                 "local config"
@@ -267,7 +267,7 @@ pub fn App() -> impl IntoElement {
                     .p(px(10.0))
                     .bg(rgb(0x111827))
                     .child(
-                        text("One Ring Spike 0 | one view | default UA | JS+DOM storage on")
+                        text("Strophe Spike 0 Harness | one view | default UA | JS+DOM storage on")
                             .text_color(rgb(0xffffff)),
                     )
                     .child(site_buttons),

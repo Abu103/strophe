@@ -315,11 +315,11 @@ jobs:
           set -euo pipefail
           mkdir -p results
           adb logcat -c || true
-          adb shell am force-stop org.onering.spike0 || true
-          adb shell am start -W -n org.onering.spike0/.MainActivity
+          adb shell am force-stop org.strophe.spike0 || true
+          adb shell am start -W -n org.strophe.spike0/.MainActivity
           feature=""
           for i in $(seq 1 60); do
-            feature="$(adb shell run-as org.onering.spike0 cat files/spike0-feature.txt 2>/dev/null | tr -d '\r' || true)"
+            feature="$(adb shell run-as org.strophe.spike0 cat files/spike0-feature.txt 2>/dev/null | tr -d '\r' || true)"
             if echo "$feature" | grep -q '^MULTI_PROFILE='; then
               break
             fi
@@ -359,8 +359,8 @@ jobs:
         run: |
           set -euo pipefail
           run_id="ciandroid$(date +%s)"
-          adb shell am force-stop org.onering.spike0 || true
-          adb shell "am start -W -n org.onering.spike0/.MainActivity --es probe_url 'http://localhost:8750/bridge?run=${run_id}&slot=A'"
+          adb shell am force-stop org.strophe.spike0 || true
+          adb shell "am start -W -n org.strophe.spike0/.MainActivity --es probe_url 'http://localhost:8750/bridge?run=${run_id}&slot=A'"
           ok=0
           for i in $(seq 1 30); do
             if curl -fsS "http://127.0.0.1:8750/report?run=${run_id}" -o results/ci-android-probe-reachability.json; then

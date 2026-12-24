@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "org.onering.spike0"
+    namespace = "org.strophe.spike0"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "org.onering.spike0"
+        applicationId = "org.strophe.spike0"
         minSdk = 29
         targetSdk = 35
         versionCode = 1

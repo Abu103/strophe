@@ -12,7 +12,7 @@ One-view Windows harness for Spike 0 sign-in reality only. It is throwaway spike
 2. **NSH pin**: `Cargo.toml` depends on `nsh-core = "=0.11.0"`, `nsh-base = "=0.11.0"` and `nsh-platform-windows = "=0.11.0"` (NSH tag `v0.11.0`, commit `02c8f4f`). The runner also installs the NSH CLI at `v0.11.0`.
 3. **One view**: the app tree has exactly one `web_view(...)`. No tabs, no profile switcher and no side-by-side views.
 4. **Default user agent**: the `web_view` builder never calls `.user_agent(...)` and no WebView2 user-agent override or header is added. No stealth or anti-detection code.
-5. **JavaScript and DOM storage**: `.java_script_enabled(true)` and `.incognito(false)`. Storage, cookies and cache stay enabled on the app's WebView2 profile, which NSH keeps under `%LOCALAPPDATA%\org.onering.spike0.windows\WebView2`.
+5. **JavaScript and DOM storage**: `.java_script_enabled(true)` and `.incognito(false)`. Storage, cookies and cache stay enabled on the app's WebView2 profile, which NSH keeps under `%LOCALAPPDATA%\org.strophe.spike0.windows\WebView2`.
 6. **Local config only**: the config path is resolved at runtime in this order:
    - `--config <path>` command-line argument
    - `SPIKE_CONFIG` environment variable
@@ -120,7 +120,7 @@ The workflow `.github/workflows/spike-ci.yml` runs these steps. CI never reads `
    .\harness-windows\target\release\spike0-harness-windows.exe --site Site-1
    ```
 
-   Open the same Site-N button again and confirm the session is still signed in. The same WebView2 user data folder under `%LOCALAPPDATA%\org.onering.spike0.windows\WebView2` is reused.
+   Open the same Site-N button again and confirm the session is still signed in. The same WebView2 user data folder under `%LOCALAPPDATA%\org.strophe.spike0.windows\WebView2` is reused.
 9. Optional probe server: start `python probe-server/probe_server.py`, then launch with `--probe-url "http://localhost:8750/bridge?run=owner-win&slot=A"`.
 
 ## Known blockers

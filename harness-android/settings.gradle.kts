@@ -16,5 +16,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "one-ring-spike0-android"
+rootProject.name = "strophe-spike0-android"
 include(":app")

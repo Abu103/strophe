@@ -11,8 +11,8 @@ fn main() -> impl std::process::Termination {
             spike0_harness_windows::App,
         >()),
         nsh_platform_windows::AppOptions {
-            title: "One Ring Spike 0 Harness".to_owned(),
-            app_id: "org.onering.spike0.windows".to_owned(),
+            title: "Strophe Spike 0 Harness".to_owned(),
+            app_id: "org.strophe.spike0.windows".to_owned(),
             size: (480, 720),
             ..Default::default()
         },

@@ -68,7 +68,7 @@ def banner(title):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Smoke test the One Ring probe server")
+    parser = argparse.ArgumentParser(description="Smoke test the Strophe probe server")
     parser.add_argument("--main-port", type=int, default=18750)
     parser.add_argument("--second-port", type=int, default=18751)
     parser.add_argument("--run", default="smoke1")

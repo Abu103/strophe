@@ -1,4 +1,4 @@
-package org.onering.spike0
+package org.strophe.spike0
 
 import android.annotation.SuppressLint
 import android.app.Activity

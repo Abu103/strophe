@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One Ring leak-probe server: Python 3 standard library only.
+"""Strophe leak-probe server: Python 3 standard library only.
 
 Serves the main origin (default 127.0.0.1:8750) and a second origin
 (default 127.0.0.1:8751) for popups and redirects. Every endpoint from
@@ -946,7 +946,7 @@ class ProbeHTTPServer(ThreadingHTTPServer):
 
 
 class ProbeHandler(BaseHTTPRequestHandler):
-    server_version = "OneRingProbe/1.0"
+    server_version = "StropheProbe/1.0"
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
@@ -1169,7 +1169,7 @@ class ProbeHandler(BaseHTTPRequestHandler):
     def index_page(self):
         host = self.headers.get("Host", "127.0.0.1")
         body = """
-<p>One Ring leak-probe server. Pick a run id and slot (A, B or Default).</p>
+<p>Strophe leak-probe server. Pick a run id and slot (A, B or Default).</p>
 <ul>
 <li><code>/set?run=RUN&amp;slot=A</code> writes a random value to every store and registers a service worker.</li>
 <li><code>/probe?run=RUN&amp;slot=A</code> reads every store and posts the result.</li>
@@ -1182,7 +1182,7 @@ class ProbeHandler(BaseHTTPRequestHandler):
 </ul>
 <p>Current host header: <code>%s</code>. Main port 8750 and second port 8751 share this state and serve the same routes.</p>
 """ % html.escape(host)
-        return page("One Ring probe server", body)
+        return page("Strophe probe server", body)
 
     def handle_set_page(self, params):
         run, slot = self.require_run_slot(params)
@@ -1415,7 +1415,7 @@ def make_server(host, port, state_obj):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="One Ring leak-probe server (stdlib only)")
+    parser = argparse.ArgumentParser(description="Strophe leak-probe server (stdlib only)")
     parser.add_argument("--host", default="127.0.0.1", help="bind host (default 127.0.0.1)")
     parser.add_argument("--main-port", type=int, default=8750, help="main origin port (default 8750)")
     parser.add_argument("--second-port", type=int, default=8751, help="second origin port (default 8751)")
@@ -1443,7 +1443,7 @@ def main(argv=None):
         return 1
 
     sys.stderr.write(
-        "One Ring probe server ready:\n"
+        "Strophe probe server ready:\n"
         "  main origin:   http://localhost:%d\n"
         "  second origin: http://localhost:%d\n"
         "  bind:          %s\n"
