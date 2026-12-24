@@ -1,33 +1,40 @@
 # Android bare harness for Spike 0
 
-Status: the Gradle harness project and APK build path are not present in this repository yet. Build and install steps below are placeholders and fail closed until the harness is added. Do not compile Android apps locally on the owner laptop; build on the hosted Ubuntu runner.
+Status: minimal Kotlin WebView activity scaffold is present in this directory. It is **Spike-0-only fallback code**, not product code. Do not compile Android apps locally on the owner laptop; build on the hosted Ubuntu runner. Spike 2 later patches NSH `WebBox.java` in the fork for real profiles.
 
-## Purpose
+## Route choice and tradeoff
 
-One-view Android test build for Spike 0 sign-in reality only. It is throwaway spike code, not product code: no profile UI, no profile binding and no isolation claim. Spike 2 later patches NSH `WebBox.java` in the fork for real profiles.
+The preferred route was an NSH packaged Rust-root app, but it is not viable for Spike 0 in CI without extra NSH work:
 
-## Exact bare-harness requirements
+1. NSH v0.11.0 `crates/nsh-platform-android/java/com/longbridge/nsh/WebBox.java` does not implement `WebChromeClient.onCreateWindow`, so the Spike 0 second-view popup retry cannot work in stock NSH without patching NSH (Spike 2 work).
+2. The NSH Rust-root API has no public `WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)` hook. Asserting it would require bundling androidx.webkit AAR plus custom Java/JNI glue through `android.libraries`, and building `libnsh.so` for multiple ABIs with the Android NDK and Rust Android targets for a throwaway one-day spike.
 
-1. **Own identity**: FOSS test build with its own package name and own signing key. No `SPOOFED` metadata, no override extras and no impersonation of another package. No changed user agent.
-2. **Engine**: use the system WebView provider. Record `dumpsys webviewupdate` and the runtime check for `WebViewFeature.MULTI_PROFILE`. Minimum floor for later product work is API 29, while Spike 0 runs on the real low-end phone (3 GB RAM or less, ideally 32-bit Android 10).
-3. **One WebView**: exactly one WebView per view, JavaScript enabled (`setJavaScriptEnabled(true)`), DOM storage enabled (`setDomStorageEnabled(true)`), cookies enabled, not incognito. Do not call `setUserAgentString`.
-4. **Local config only**: read `spike.local.json` at runtime from app-private storage (`files/spike.local.json`), pushed by the owner with adb. Never bundle it in `assets/` or resources. Show a clear error and exit or refuse to open a site if the file is missing. Parse only `sites[]`.
-5. **Cleartext only for localhost**: test-build network security config may allow cleartext only to `localhost` and `127.0.0.1` for the probe server. All Site-N origins in `spike.local.json` must be HTTPS.
-6. **No page injection**: add no JavaScript interfaces or `evaluateJavascript` calls to Site-N pages. The only scripts allowed are the probe server's own pages on localhost.
-7. **Popups, blocked mode (default)**: do not implement `onCreateWindow`. `window.open` and `target=_blank` open nothing, matching stock NSH.
-8. **Popups, second-view retry mode**: add a harness switch that implements `onCreateWindow` and opens the requested page in a second WebView in the same app. All WebViews share the app's default WebView data directory and cookie jar, so the second view shares the store. Keep the same WebViewClient and ChromeClient handling. This tests whether the popup patch is needed; it does not test per-profile isolation.
-9. **Manual sign-in**: owner signs in by hand. The harness must not store, autofill or log credentials, page text or form fields.
-10. **No sensitive logs**: log at most Site-N labels and coarse state. Never log URLs with query strings or tokens, account names or cookie values. Signed-in cookie names go in `spike.local.json` only.
-11. **Kill and relaunch**: sessions must persist across `adb shell am force-stop <package>` and relaunch, using the normal WebView data directory. Do not clear cookies on exit.
-12. **Probe server optional**: with `adb reverse tcp:8750 tcp:8750` and `adb reverse tcp:8751 tcp:8751`, the harness may open `http://localhost:8750/bridge?run=...&slot=A` and `/perm?run=...&slot=A` to record observations. This is not a Spike 0 pass line.
+Therefore this harness is a minimal single-activity Kotlin app using the system Android WebView and `androidx.webkit:webkit:1.12.1`. Tradeoff: it exercises the same system WebView engine, default user agent, cookie jar, DOM storage and default WebView data directory as a packaged NSH app would, and it records the mandatory `MULTI_PROFILE` runtime assertion, but it does not exercise NSH `WebBox` or the NSH `window.nsh` bridge. The product plan remains patched NSH in the fork (Spike 2).
 
-## CI build steps (hosted Ubuntu runner)
+## Bare-harness behavior
 
-These mirror `.github/workflows/spike-ci.yml`. CI must never read `spike.local.json` and must never use secrets. CI uses localhost probe pages only, never real sites.
+1. **Own identity**: package `org.onering.spike0`, application id `org.onering.spike0`, label `One Ring Spike 0`, own debug signing key generated by Gradle for the test build. No `SPOOFED` metadata, no override extras, no impersonation and no changed user agent. The debug APK is debuggable only so `adb shell run-as` can read the feature report; release builds are not distributed.
+2. **Engine**: system WebView provider. `minSdk` is 29 and `targetSdk` is 35. Startup records the runtime check for `WebViewFeature.MULTI_PROFILE` and the WebView package version to logcat and `files/spike0-feature.txt`.
+3. **One WebView**: one main WebView per view, JavaScript enabled (`javaScriptEnabled = true`), DOM storage enabled (`domStorageEnabled = true`), cookies enabled (`CookieManager.setAcceptCookie(true)`), not incognito. `setUserAgentString` is never called.
+4. **Local config only**: reads `files/spike.local.json` in app-private storage (`/data/data/org.onering.spike0/files/spike.local.json`), pushed by the owner with adb. Never bundled in assets or resources. Parses only `sites[]` entries (`id`, `origin`); each origin must be `https://` and `https://REPLACE.invalid` is rejected as a placeholder. If the file is missing or invalid, the app shows a visible `CONFIG ERROR` screen and refuses to open any site.
+5. **Cleartext only for localhost**: `network_security_config.xml` allows cleartext only for `localhost` and `127.0.0.1`; the application sets `usesCleartextTraffic="false"`. All Site-N origins must be HTTPS.
+6. **No page injection**: no JavaScript interface and no `evaluateJavascript` calls to Site-N pages. The only scripts allowed are the probe server's own pages on localhost.
+7. **Popup modes**:
+   - `blocked` (default): the app uses `BlockedChromeClient`, which does not implement `onCreateWindow`; `window.open` and `target=_blank` open nothing.
+   - `second-view`: launch with intent extra `second_view=true`, or use the in-app `Popup: blocked (tap to switch)` toggle. This uses `SecondViewChromeClient.onCreateWindow` to open the requested page in a second WebView overlay in the same app. All WebViews share the app's default WebView data directory and cookie jar, so the second view shares the store and uses the same WebViewClient and popup mode. This tests whether the popup patch is needed; it does not test per-profile isolation.
+8. **Manual sign-in**: the owner signs in by hand. The harness never stores, autofills or logs credentials, page text, titles or form fields.
+9. **No sensitive logs**: logs name only Site-N labels, popup mode and coarse state. URLs, query strings, titles, account names and cookie values are never logged.
+10. **Kill and relaunch**: sessions persist across `adb shell am force-stop org.onering.spike0` and relaunch. The app uses the normal WebView data directory, never clears cookies, and calls `CookieManager.flush()` in `onPause` to persist cookies.
+11. **Probe server optional**: with `adb reverse tcp:8750 tcp:8750` and `adb reverse tcp:8751 tcp:8751`, the harness can load `http://localhost:8750/bridge?run=...&slot=A` with launch extra `probe_url` without editing committed files. This is not a Spike 0 pass line.
+
+## CI build (hosted Ubuntu runner)
+
+The workflow `.github/workflows/spike-ci.yml` runs these steps. CI never reads `spike.local.json` and never uses secrets. CI uses localhost probe pages only, never real sites.
 
 1. Check out the repository with first-party `actions/checkout`.
 2. Set up JDK 17 with first-party `actions/setup-java` and Python with first-party `actions/setup-python`.
-3. Enable KVM so the emulator can use hardware acceleration:
+3. Install NSH CLI `v0.11.0` from the official Linux release archive with SHA-256 verification (same CI wiring as the Windows job; not required by the Kotlin build itself).
+4. Enable KVM:
 
    ```bash
    echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
@@ -36,43 +43,122 @@ These mirror `.github/workflows/spike-ci.yml`. CI must never read `spike.local.j
    ls -l /dev/kvm
    ```
 
-4. Build the Android harness APK. Placeholder command once the Gradle project exists:
+5. Install Android SDK packages (`platform-tools`, `platforms;android-35`, `build-tools;35.0.0`).
+6. Install Gradle 8.9 from `services.gradle.org` with SHA-256 verified (`d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab`).
+7. Build the debug APK:
 
    ```bash
-   ./gradlew :app:assembleDebug
+   cd harness-android
+   gradle --no-daemon :app:assembleDebug
    ```
 
-   The workflow keeps this as a fail-closed placeholder until the harness project exists.
-5. Create and start the newest emulator image whose WebView supports `MULTI_PROFILE`:
+   Output APK: `harness-android/app/build/outputs/apk/debug/app-debug.apk`.
+   CI uploads it as the artifact `spike0-harness-android-apk`.
+
+8. Create and start the newest emulator image whose WebView supports `MULTI_PROFILE`:
 
    ```bash
-   sdkmanager "platform-tools" "emulator" "platforms;android-35" "system-images;android-35;google_apis;x86_64"
+   sdkmanager "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
    echo "no" | avdmanager create avd -n spike-api35 -k "system-images;android-35;google_apis;x86_64" --force
    emulator -avd spike-api35 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
    adb wait-for-device
    ```
 
    Wait until `adb shell getprop sys.boot_completed` is `1`.
-6. **Assert `MULTI_PROFILE` and fail, never skip.** The first check after boot must call the harness runtime check, which uses `WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)` on a recent androidx.webkit. If it returns false, the job fails and the owner picks a newer image. The workflow currently fails closed at this step because the harness check is a TODO placeholder. Do not use `continue-on-error` or an `if` skip.
-7. Forward both probe ports:
+
+9. Install the APK, forward both probe ports and start the probe server:
 
    ```bash
+   adb install -r harness-android/app/build/outputs/apk/debug/app-debug.apk
    adb reverse tcp:8750 tcp:8750
    adb reverse tcp:8751 tcp:8751
    adb reverse --list
+   python probe-server/probe_server.py --main-port 8750 --second-port 8751
    ```
 
-8. Install the harness APK and run the leak matrix:
+10. **Assert `MULTI_PROFILE` and fail, never skip.** The workflow launches `org.onering.spike0/.MainActivity`, reads `files/spike0-feature.txt` with `adb shell run-as org.onering.spike0 cat files/spike0-feature.txt` and logcat tag `Spike0Harness`, and exits non-zero if `MULTI_PROFILE=true` is not present. There is no `continue-on-error` and no skip condition. If it is false, the job fails and the owner picks a newer image.
+11. Optionally launch the harness with `--es probe_url "http://localhost:8750/bridge?run=...&slot=A"` and check the probe server report through the reversed port. This is a reachability check, not a Spike 0 pass line.
+12. Record a manual `results/ci-android-leak-matrix-status.json` for the one-view harness leak matrix (slots A/B/Default belong to Spike 1/2), upload `results/ci-android-report.json`, feature logs and `webviewupdate.txt` as `spike-ci-android-report`.
 
-   ```bash
-   adb install -r app/build/outputs/apk/debug/app-debug.apk
+## Owner install and run steps (real low-end phone over adb)
+
+1. Download the CI artifact `spike0-harness-android-apk` (`app-debug.apk`) and install it on the phone:
+
+   ```powershell
+   adb install -r app-debug.apk
    ```
 
-   The workflow keeps install and matrix run as placeholders until the harness exists. The matrix drives the probe server on the host through the reversed ports.
-9. Pull the harness report and upload it with first-party `actions/upload-artifact` as `spike-ci-android-report`.
+   If an older build was installed with a different CI debug key, uninstall first:
+
+   ```powershell
+   adb uninstall org.onering.spike0
+   adb install app-debug.apk
+   ```
+
+2. Confirm the build uses its own package name and key, with no spoofing and no impersonation:
+
+   ```powershell
+   adb shell dumpsys package org.onering.spike0 | Select-String -Pattern 'versionName|debuggable|signatures'
+   adb shell getprop ro.build.version.sdk
+   adb shell getprop ro.product.cpu.abi
+   adb shell cat /proc/meminfo
+   adb shell dumpsys webviewupdate
+   ```
+
+3. Push local config into app-private storage (never commit it, never bundle it):
+
+   ```powershell
+   adb push spike.local.json /data/local/tmp/spike.local.json
+   adb shell run-as org.onering.spike0 sh -c 'cat /data/local/tmp/spike.local.json > files/spike.local.json'
+   adb shell run-as org.onering.spike0 ls -l files/spike.local.json
+   adb shell rm /data/local/tmp/spike.local.json
+   ```
+
+4. Launch the harness in default blocked popup mode:
+
+   ```powershell
+   adb shell am force-stop org.onering.spike0
+   adb shell am start -W -n org.onering.spike0/.MainActivity
+   ```
+
+   The launcher opens with the feature banner at the top and Site-1 buttons from `sites[]`; tap a Site-N button to choose the site without recompiling. Confirm: one view, default user agent, JavaScript on, DOM storage on, config loaded from app-private `files/spike.local.json`.
+
+5. Where the feature-check output appears:
+
+   ```powershell
+   adb logcat -d -s Spike0Harness:I
+   adb shell run-as org.onering.spike0 cat files/spike0-feature.txt
+   ```
+
+   Expected lines: `SPIKE0_FEATURE MULTI_PROFILE=true WEBVIEW_VERSION=<version>` in logcat and `MULTI_PROFILE=...`, `WEBVIEW_VERSION=...`, `FEATURE_RESULT=PASS|FAIL` in the report file. The same values show in the on-screen banner (green pass, red absent). If `MULTI_PROFILE=false`, CI fails and the phone is recorded as not supporting concurrent profiles.
+
+6. Sign in by hand in blocked mode first. If a site needs a popup, relaunch or toggle into second-view mode:
+
+   ```powershell
+   adb shell am force-stop org.onering.spike0
+   adb shell am start -W -n org.onering.spike0/.MainActivity --ez second_view true
+   ```
+
+   Or tap the `Popup: blocked (tap to switch)` button. New windows open in a second WebView overlay with its own Close button, sharing the same app store and cookie jar. Record the popup path as `no`, `yes` or `not needed`. Note signed-in cookie names in `spike.local.json` only.
+
+7. Kill and relaunch persistence check:
+
+   ```powershell
+   adb shell am force-stop org.onering.spike0
+   adb shell am start -W -n org.onering.spike0/.MainActivity
+   ```
+
+   Tap the same Site-N button and confirm the session is still signed in.
+
+8. Optional probe server: run `adb reverse tcp:8750 tcp:8750` and `adb reverse tcp:8751 tcp:8751`, start `python probe-server/probe_server.py` on the host, then:
+
+   ```powershell
+   adb shell "am start -W -n org.onering.spike0/.MainActivity --es probe_url 'http://localhost:8750/bridge?run=owner-android&slot=A'"
+   ```
+
+   Clean up forwards afterwards with `adb reverse --remove-all`.
 
 ## Known blockers
 
-- Android harness Gradle project and build path are not present yet.
-- The `MULTI_PROFILE` runtime assertion is not wired yet; the workflow fails closed at the TODO step.
-- Emulator probes are a merge-gate leak matrix, not a substitute for the real low-end phone in Spike 0 and Spike 2.
+- The Kotlin harness is a Spike-0-only fallback and does not exercise NSH `WebBox`; Spike 2 owns the patched NSH Android path.
+- The first CI build (Gradle/AGP/androidx.webkit on the hosted runner) and the first emulator `MULTI_PROFILE` assertion are unverified until the owner pushes the repository and CI runs. Emulator probes are not a substitute for the real low-end phone in Spike 0 and Spike 2.

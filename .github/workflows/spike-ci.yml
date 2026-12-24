@@ -1,8 +1,15 @@
 name: spike-ci
 
-# Spike 0 / leak-matrix CI skeleton. It never reads the local site config and
-# never uses repository credential variables. Real site sign-ins are owner-driven only.
+# Spike 0 CI wiring. It never reads spike.local.json and never uses repository
+# secret variables. Real site sign-ins are owner-driven only.
 # First-party actions/* only; any third-party action must be pinned by SHA.
+#
+# NSH CLI install verdict (verified 2026-12-24, official sources):
+# - https://nsh.dev/docs/installation.md (prebuilt release binaries, version pin)
+# - https://github.com/longbridge/nsh/releases/tag/v0.11.0 (tag commit 02c8f4f)
+# - release assets nsh-windows-x86_64.zip(.sha256) and nsh-linux-x86_64.tar.gz(.sha256)
+# The steps below download the pinned release archive directly and verify its
+# published and pinned SHA-256 before adding nsh to PATH. Any failure fails closed.
 
 on:
   push:
@@ -54,26 +61,55 @@ jobs:
           rustc --version
           cargo --version
 
-      - name: "Install NSH CLI v0.11.0 pinned (TODO: verify CLI install command)"
+      - name: Install NSH CLI v0.11.0 pinned (release archive + checksum)
         shell: pwsh
         run: |
-          # TODO(owner): verify how to install the NSH CLI at tag v0.11.0 (commit 02c8f4f).
-          # Pin the tag and never track main. Candidate once verified:
-          #   cargo install --git <nsh repo> --tag v0.11.0 --locked
-          # Until then this step fails closed.
-          Write-Output '::error::TODO: NSH CLI v0.11.0 install command is unverified; failing closed.'
-          exit 1
+          $ErrorActionPreference = 'Stop'
+          $version = 'v0.11.0'
+          $asset = 'nsh-windows-x86_64.zip'
+          $expected = '3872f4cb9644823488c3324f5f98fb683cda577813d0f3163d3d110a228822f6'
+          $url = "https://github.com/longbridge/nsh/releases/download/$version/$asset"
+          $work = Join-Path $env:RUNNER_TEMP 'nsh-v0.11.0'
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          $archive = Join-Path $work $asset
+          Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive
+          $sum = (Invoke-WebRequest -UseBasicParsing -Uri "$url.sha256").Content
+          if ($sum -is [byte[]]) { $sum = [Text.Encoding]::ASCII.GetString($sum) }
+          $published = (($sum.Trim() -split '\s+')[0]).ToLowerInvariant()
+          if ($published -ne $expected) { throw "nsh published checksum $published does not match pinned $expected" }
+          $actual = (Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "nsh archive checksum mismatch: $actual" }
+          Expand-Archive -Path $archive -DestinationPath $work -Force
+          $bin = Join-Path $work 'nsh\bin'
+          if (-not (Test-Path (Join-Path $bin 'nsh.exe'))) { throw 'nsh.exe not found in release archive' }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          $versionText = & (Join-Path $bin 'nsh.exe') --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output "nsh version: $versionText"
+          if ($versionText -notmatch '0\.11\.0') { throw "unexpected nsh version: $versionText" }
 
-      - name: Build Windows bare harness (placeholder)
+      - name: Build Windows bare harness (release)
         shell: pwsh
         run: |
-          # TODO(owner): add the harness-windows crate and replace with its release build:
-          #   cargo build --release --manifest-path harness-windows/Cargo.toml
-          Write-Output '::error::TODO: harness-windows build is a placeholder; add the harness crate first.'
-          exit 1
+          $ErrorActionPreference = 'Stop'
+          cargo build --release --manifest-path harness-windows/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = 'harness-windows/target/release/spike0-harness-windows.exe'
+          if (-not (Test-Path $exe)) {
+            Write-Output '::error::harness executable missing after cargo build'
+            exit 1
+          }
+          Get-Item $exe | Select-Object FullName, Length
+
+      - name: Upload Windows harness exe
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spike0-harness-windows-exe
+          path: harness-windows/target/release/spike0-harness-windows.exe
+          if-no-files-found: error
 
       - name: Probe server smoke test (ports 8750 and 8751)
-        if: always()
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path results | Out-Null
@@ -84,13 +120,36 @@ jobs:
             if ($content -notmatch 'SMOKE TEST PASSED') { Write-Output '::error::probe server smoke test did not pass'; exit 1 }
           }
 
-      - name: Run leak matrix with harness (placeholder)
+      - name: Start probe server and mark leak matrix manual (not a pass)
         shell: pwsh
         run: |
-          # TODO(owner): start probe_server.py on 8750/8751, run the harness matrix against
-          # localhost probe pages and write results/ci-windows-report.json.
-          Write-Output '::error::TODO: Windows leak matrix driver is a placeholder.'
-          exit 1
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path results | Out-Null
+          $outLog = 'results/probe-server.log'
+          $errLog = 'results/probe-server.err.log'
+          $proc = Start-Process -FilePath 'python' -ArgumentList @('probe-server/probe_server.py', '--main-port', '8750', '--second-port', '8751') -RedirectStandardOutput $outLog -RedirectStandardError $errLog -PassThru -WindowStyle Hidden
+          try {
+            $reachable = $false
+            for ($i = 0; $i -lt 50; $i++) {
+              try {
+                $response = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8750/' -TimeoutSec 2
+                if ($response.StatusCode -eq 200) { $reachable = $true; break }
+              } catch {
+              }
+              Start-Sleep -Milliseconds 200
+            }
+            if (-not $reachable) { Write-Output '::error::probe server did not start on 127.0.0.1:8750'; exit 1 }
+            Write-Output 'Probe server reachable on 127.0.0.1:8750 and 127.0.0.1:8751.'
+            Write-Output '::warning::TODO(owner): Windows leak matrix probes are manual for Spike 0. The one-view harness has no headless or slot probe mode; slots A/B/Default are Spike 1/2 work. This step is NOT a pass.'
+            $status = @{
+              status = 'manual-todo'
+              reason = 'Spike 0 Windows harness has one view and no headless/slot probe mode; leak-matrix probes belong to Spike 1/2.'
+              probe_server_started = $true
+            } | ConvertTo-Json
+            Set-Content -Path 'results/ci-windows-probe-status.json' -Value $status -Encoding UTF8
+          } finally {
+            if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+          }
 
       - name: Upload report
         if: always()
@@ -99,7 +158,9 @@ jobs:
           name: spike-ci-windows-report
           path: |
             results/ci-windows-smoke.txt
-            results/ci-windows-report.json
+            results/ci-windows-probe-status.json
+            results/probe-server.log
+            results/probe-server.err.log
           if-no-files-found: ignore
 
   android-leak-probes:
@@ -120,6 +181,34 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Install NSH CLI v0.11.0 pinned (release archive + checksum)
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=v0.11.0
+          asset=nsh-linux-x86_64.tar.gz
+          expected=518c8536ce9c4bbcf47b5827af70404027a2bb7d287c05f1537d0dbbdd4dc287
+          url="https://github.com/longbridge/nsh/releases/download/$version/$asset"
+          work="$RUNNER_TEMP/nsh-v0.11.0"
+          mkdir -p "$work" results
+          curl -fsSL "$url" -o "$work/$asset"
+          curl -fsSL "$url.sha256" -o "$work/$asset.sha256"
+          published="$(awk '{print $1}' "$work/$asset.sha256" | tr -d '\r' | tr 'A-F' 'a-f')"
+          if [ "$published" != "$expected" ]; then
+            echo "::error::nsh published checksum $published does not match pinned $expected"
+            exit 1
+          fi
+          actual="$(sha256sum "$work/$asset" | awk '{print $1}')"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::nsh archive checksum mismatch: $actual"
+            exit 1
+          fi
+          tar -xzf "$work/$asset" -C "$work"
+          test -x "$work/nsh/bin/nsh"
+          echo "$work/nsh/bin" >> "$GITHUB_PATH"
+          "$work/nsh/bin/nsh" --version | tee results/nsh-version.txt
+          grep -q '0\.11\.0' results/nsh-version.txt
+
       - name: Enable KVM
         run: |
           set -euo pipefail
@@ -127,6 +216,47 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
+
+      - name: Install Android SDK packages
+        run: |
+          set -euo pipefail
+          ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager)"; fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Install Gradle 8.9 pinned
+        run: |
+          set -euo pipefail
+          url=https://services.gradle.org/distributions/gradle-8.9-bin.zip
+          expected=d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab
+          work="$RUNNER_TEMP/gradle-8.9"
+          mkdir -p "$work"
+          curl -fsSL "$url" -o "$work/gradle.zip"
+          echo "$expected  $work/gradle.zip" | sha256sum -c -
+          unzip -q "$work/gradle.zip" -d "$work"
+          echo "$work/gradle-8.9/bin" >> "$GITHUB_PATH"
+          "$work/gradle-8.9/bin/gradle" --version
+
+      - name: Build Android harness APK (debug)
+        working-directory: harness-android
+        run: |
+          set -euo pipefail
+          ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          gradle --no-daemon :app:assembleDebug
+          test -f app/build/outputs/apk/debug/app-debug.apk
+          ls -l app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload Android harness APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: spike0-harness-android-apk
+          path: harness-android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
 
       - name: Create and start Android emulator (newest image with MULTI_PROFILE WebView)
         run: |
@@ -141,7 +271,7 @@ jobs:
           EMULATOR="$ANDROID_HOME/emulator/emulator"
           if [ ! -x "$EMULATOR" ]; then EMULATOR="$(command -v emulator)"; fi
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" "platform-tools" "emulator" "platforms;android-35" "system-images;android-35;google_apis;x86_64"
+          "$SDKMANAGER" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
           echo "no" | "$AVDMANAGER" create avd -n spike-api35 -k "system-images;android-35;google_apis;x86_64" --force
           nohup "$EMULATOR" -avd spike-api35 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > emulator.log 2>&1 < /dev/null &
           timeout 600 adb wait-for-device
@@ -155,16 +285,10 @@ jobs:
           adb shell getprop ro.build.version.sdk
           adb shell dumpsys webviewupdate | tee webviewupdate.txt
 
-      - name: Assert WebView MULTI_PROFILE (fail, never skip)
+      - name: Install Android harness APK
         run: |
           set -euo pipefail
-          adb shell dumpsys webviewupdate | tee webviewupdate.txt
-          adb shell getprop ro.build.version.sdk
-          # TODO(owner): replace this fail-closed placeholder with the harness runtime check
-          # using androidx.webkit WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE).
-          # It must exit non-zero when the feature is absent. Never skip this check.
-          echo "::error::TODO: wire the harness MULTI_PROFILE runtime assertion; failing closed, never skipping."
-          exit 1
+          adb install -r harness-android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: adb reverse probe ports 8750 and 8751
         run: |
@@ -186,19 +310,87 @@ jobs:
           done
           curl -fsS http://127.0.0.1:8750/ >/dev/null
 
-      - name: Install Android harness (placeholder)
+      - name: Launch harness and assert WebView MULTI_PROFILE (hard fail, never skip)
         run: |
-          # TODO(owner): build the harness-android APK in CI and install it here:
-          #   adb install -r app/build/outputs/apk/debug/app-debug.apk
-          echo "::error::TODO: harness-android build/install path is a placeholder; add the Gradle project first."
-          exit 1
+          set -euo pipefail
+          mkdir -p results
+          adb logcat -c || true
+          adb shell am force-stop org.onering.spike0 || true
+          adb shell am start -W -n org.onering.spike0/.MainActivity
+          feature=""
+          for i in $(seq 1 60); do
+            feature="$(adb shell run-as org.onering.spike0 cat files/spike0-feature.txt 2>/dev/null | tr -d '\r' || true)"
+            if echo "$feature" | grep -q '^MULTI_PROFILE='; then
+              break
+            fi
+            sleep 1
+          done
+          if ! echo "$feature" | grep -q '^MULTI_PROFILE='; then
+            adb logcat -d -s Spike0Harness:I | tee results/ci-android-feature-logcat.txt || true
+            echo "::error::Harness feature report is missing; the MULTI_PROFILE runtime check did not run. Failing closed."
+            exit 1
+          fi
+          echo "$feature" | tee results/ci-android-feature.txt
+          adb logcat -d -s Spike0Harness:I | tee results/ci-android-feature-logcat.txt || true
+          adb shell dumpsys webviewupdate | tee webviewupdate.txt
+          multi_profile="$(echo "$feature" | awk -F= '/^MULTI_PROFILE=/{print $2; exit}')"
+          webview_version="$(echo "$feature" | awk -F= '/^WEBVIEW_VERSION=/{print $2; exit}')"
+          if [ "$multi_profile" != "true" ]; then
+            echo "::error::WebViewFeature.MULTI_PROFILE is absent ($multi_profile). Failing closed; pick a newer emulator image."
+            exit 1
+          fi
+          api="$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
+          python - "$multi_profile" "$webview_version" "$api" <<'PY'
+          import json
+          import sys
+          multi_profile, webview_version, api = sys.argv[1], sys.argv[2], sys.argv[3]
+          report = {
+              "status": "pass",
+              "multi_profile": multi_profile == "true",
+              "webview_version": webview_version,
+              "emulator_api": api,
+          }
+          with open("results/ci-android-report.json", "w", encoding="utf-8") as handle:
+              json.dump(report, handle, indent=2)
+          PY
+          cat results/ci-android-report.json
 
-      - name: Run leak matrix and pull report (placeholder)
+      - name: Probe server reachability via adb reverse (optional, not a pass line)
         run: |
-          # TODO(owner): drive the probe sequence through the harness against localhost:8750/8751
-          # over the reversed ports, then pull the report to results/ci-android-report.json.
-          echo "::error::TODO: Android leak matrix driver is a placeholder."
-          exit 1
+          set -euo pipefail
+          run_id="ciandroid$(date +%s)"
+          adb shell am force-stop org.onering.spike0 || true
+          adb shell "am start -W -n org.onering.spike0/.MainActivity --es probe_url 'http://localhost:8750/bridge?run=${run_id}&slot=A'"
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:8750/report?run=${run_id}" -o results/ci-android-probe-reachability.json; then
+              if python -c "import json,sys; d=json.load(open('results/ci-android-probe-reachability.json', encoding='utf-8')); sys.exit(0 if any(isinstance(r, dict) and r.get('type') == 'bridge' for r in d.get('reports', [])) else 1)"; then
+                ok=1
+                break
+              fi
+            fi
+            sleep 1
+          done
+          if [ "$ok" = "1" ]; then
+            echo "Probe bridge report observed through adb reverse."
+          else
+            echo "::warning::Probe bridge report was not observed; this check is not a Spike 0 pass line."
+          fi
+
+      - name: Leak matrix status (manual TODO, not a pass)
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          echo "::warning::TODO(owner): Android leak-matrix probes (slots A/B/Default) are manual for Spike 0. The one-view harness has no slot mode; slots and profile isolation belong to Spike 1/2. This step is NOT a pass."
+          python - <<'PY'
+          import json
+          status = {
+              "status": "manual-todo",
+              "reason": "Spike 0 Android harness is one view with no A/B/Default slot probe mode; leak-matrix probes belong to Spike 1/2.",
+          }
+          with open("results/ci-android-leak-matrix-status.json", "w", encoding="utf-8") as handle:
+              json.dump(status, handle, indent=2)
+          PY
 
       - name: Upload report
         if: always()
@@ -207,6 +399,11 @@ jobs:
           name: spike-ci-android-report
           path: |
             results/ci-android-report.json
+            results/ci-android-feature.txt
+            results/ci-android-feature-logcat.txt
+            results/ci-android-probe-reachability.json
+            results/ci-android-leak-matrix-status.json
+            results/nsh-version.txt
             webviewupdate.txt
             emulator.log
             probe-server.log

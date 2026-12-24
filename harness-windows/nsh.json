@@ -1,0 +1,8 @@
+{
+  "name": "One Ring Spike 0 Harness",
+  "id": "org.onering.spike0.windows",
+  "version": "0.1.0",
+  "build": 1,
+  "rust": ".",
+  "root": "App"
+}
