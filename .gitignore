@@ -1,0 +1,46 @@
+# Local spike configuration: never commit real origins, accounts or credentials.
+spike.local.json
+
+# Spike run outputs. Only the empty templates in results/ are tracked.
+results/*
+!results/0-result.md
+!results/0b-result.md
+!results/1-result.md
+!results/2-result.md
+!results/3-result.md
+
+# Probe server runtime state, logs and captured smoke output.
+probe-server/state/
+probe-server/*.state.json
+*.log
+
+# Python caches and virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Build outputs: Rust, Android/Gradle, Windows/MSVC
+target/
+**/target/
+build/
+**/build/
+dist/
+out/
+.gradle/
+**/.gradle/
+*.apk
+*.aab
+*.exe
+*.dll
+*.pdb
+*.lib
+*.obj
+obj/
+bin/
+*.iml
+.idea/
+
+# OS and editor noise
+.DS_Store
+Thumbs.db

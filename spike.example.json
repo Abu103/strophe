@@ -1,0 +1,13 @@
+{
+  "sites": [
+    {
+      "id": "Site-1",
+      "origin": "https://REPLACE.invalid",
+      "signin_method": "password | password+otp | qr | passkey | third-party",
+      "popup_expected": "yes | no | unknown",
+      "must_have": true,
+      "platforms": ["windows", "android"],
+      "session_cookie_names": []
+    }
+  ]
+}

@@ -1,0 +1,213 @@
+name: spike-ci
+
+# Spike 0 / leak-matrix CI skeleton. It never reads the local site config and
+# never uses repository credential variables. Real site sign-ins are owner-driven only.
+# First-party actions/* only; any third-party action must be pinned by SHA.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-leak-probes:
+    name: Windows bare harness and leak probes
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check WebView2 Runtime and record version
+        shell: pwsh
+        run: |
+          $paths = @(
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+            'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+            'HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          )
+          $versions = @()
+          foreach ($p in $paths) {
+            if (Test-Path $p) {
+              $v = (Get-ItemProperty $p).pv
+              if ($v) { $versions += $v; Write-Output "WebView2RuntimeVersion=$v" }
+            }
+          }
+          if ($versions.Count -eq 0) {
+            Write-Output '::error::WebView2 Runtime missing. Install the Evergreen Runtime before running.'
+            exit 1
+          }
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Rust setup
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: "Install NSH CLI v0.11.0 pinned (TODO: verify CLI install command)"
+        shell: pwsh
+        run: |
+          # TODO(owner): verify how to install the NSH CLI at tag v0.11.0 (commit 02c8f4f).
+          # Pin the tag and never track main. Candidate once verified:
+          #   cargo install --git <nsh repo> --tag v0.11.0 --locked
+          # Until then this step fails closed.
+          Write-Output '::error::TODO: NSH CLI v0.11.0 install command is unverified; failing closed.'
+          exit 1
+
+      - name: Build Windows bare harness (placeholder)
+        shell: pwsh
+        run: |
+          # TODO(owner): add the harness-windows crate and replace with its release build:
+          #   cargo build --release --manifest-path harness-windows/Cargo.toml
+          Write-Output '::error::TODO: harness-windows build is a placeholder; add the harness crate first.'
+          exit 1
+
+      - name: Probe server smoke test (ports 8750 and 8751)
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path results | Out-Null
+          python probe-server/smoke_test.py --main-port 8750 --second-port 8751 --run ci-win | Tee-Object -FilePath results/ci-windows-smoke.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path results/ci-windows-smoke.txt) {
+            $content = Get-Content results/ci-windows-smoke.txt -Raw
+            if ($content -notmatch 'SMOKE TEST PASSED') { Write-Output '::error::probe server smoke test did not pass'; exit 1 }
+          }
+
+      - name: Run leak matrix with harness (placeholder)
+        shell: pwsh
+        run: |
+          # TODO(owner): start probe_server.py on 8750/8751, run the harness matrix against
+          # localhost probe pages and write results/ci-windows-report.json.
+          Write-Output '::error::TODO: Windows leak matrix driver is a placeholder.'
+          exit 1
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spike-ci-windows-report
+          path: |
+            results/ci-windows-smoke.txt
+            results/ci-windows-report.json
+          if-no-files-found: ignore
+
+  android-leak-probes:
+    name: Android emulator leak probes
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Enable KVM
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Create and start Android emulator (newest image with MULTI_PROFILE WebView)
+        run: |
+          set -euo pipefail
+          ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager)"; fi
+          AVDMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          if [ ! -x "$AVDMANAGER" ]; then AVDMANAGER="$(command -v avdmanager)"; fi
+          EMULATOR="$ANDROID_HOME/emulator/emulator"
+          if [ ! -x "$EMULATOR" ]; then EMULATOR="$(command -v emulator)"; fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platform-tools" "emulator" "platforms;android-35" "system-images;android-35;google_apis;x86_64"
+          echo "no" | "$AVDMANAGER" create avd -n spike-api35 -k "system-images;android-35;google_apis;x86_64" --force
+          nohup "$EMULATOR" -avd spike-api35 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > emulator.log 2>&1 < /dev/null &
+          timeout 600 adb wait-for-device
+          for i in $(seq 1 300); do
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+              break
+            fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
+          adb shell getprop ro.build.version.sdk
+          adb shell dumpsys webviewupdate | tee webviewupdate.txt
+
+      - name: Assert WebView MULTI_PROFILE (fail, never skip)
+        run: |
+          set -euo pipefail
+          adb shell dumpsys webviewupdate | tee webviewupdate.txt
+          adb shell getprop ro.build.version.sdk
+          # TODO(owner): replace this fail-closed placeholder with the harness runtime check
+          # using androidx.webkit WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE).
+          # It must exit non-zero when the feature is absent. Never skip this check.
+          echo "::error::TODO: wire the harness MULTI_PROFILE runtime assertion; failing closed, never skipping."
+          exit 1
+
+      - name: adb reverse probe ports 8750 and 8751
+        run: |
+          set -euo pipefail
+          adb reverse tcp:8750 tcp:8750
+          adb reverse tcp:8751 tcp:8751
+          adb reverse --list
+
+      - name: Start probe server for emulator probes
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          nohup python probe-server/probe_server.py --main-port 8750 --second-port 8751 > probe-server.log 2>&1 < /dev/null &
+          for i in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:8750/ >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.2
+          done
+          curl -fsS http://127.0.0.1:8750/ >/dev/null
+
+      - name: Install Android harness (placeholder)
+        run: |
+          # TODO(owner): build the harness-android APK in CI and install it here:
+          #   adb install -r app/build/outputs/apk/debug/app-debug.apk
+          echo "::error::TODO: harness-android build/install path is a placeholder; add the Gradle project first."
+          exit 1
+
+      - name: Run leak matrix and pull report (placeholder)
+        run: |
+          # TODO(owner): drive the probe sequence through the harness against localhost:8750/8751
+          # over the reversed ports, then pull the report to results/ci-android-report.json.
+          echo "::error::TODO: Android leak matrix driver is a placeholder."
+          exit 1
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spike-ci-android-report
+          path: |
+            results/ci-android-report.json
+            webviewupdate.txt
+            emulator.log
+            probe-server.log
+          if-no-files-found: ignore
