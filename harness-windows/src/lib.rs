@@ -238,6 +238,8 @@ pub fn App() -> impl IntoElement {
 
     let content_sites = Rc::clone(&sites);
     let content = move || {
+        let nav_sites = Rc::clone(&content_sites);
+        let error_sites = Rc::clone(&content_sites);
         let site_buttons = (0..content_sites.len()).map(|index| {
             let site_id = content_sites[index].id.clone();
             let origin = content_sites[index].origin.clone();
@@ -339,7 +341,7 @@ pub fn App() -> impl IntoElement {
                     .incognito(false)
                     .on_navigation_state_change(move |nav: &WebNavigation| {
                         if !nav.loading {
-                            let label = content_sites
+                            let label = nav_sites
                                 .get(selected.get())
                                 .map(|site| site.id.clone())
                                 .unwrap_or_else(|| "Site-?".to_owned());
@@ -351,7 +353,7 @@ pub fn App() -> impl IntoElement {
                         }
                     })
                     .on_error(move |_message: &str| {
-                        let label = content_sites
+                        let label = error_sites
                             .get(selected.get())
                             .map(|site| site.id.clone())
                             .unwrap_or_else(|| "Site-?".to_owned());

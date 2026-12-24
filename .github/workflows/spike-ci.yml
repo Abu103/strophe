@@ -339,15 +339,6 @@ jobs:
         run: |
           set -euo pipefail
           set -x
-          ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          export ANDROID_HOME
-          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager)"; fi
-          AVDMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
-          if [ ! -x "$AVDMANAGER" ]; then AVDMANAGER="$(command -v avdmanager)"; fi
-          EMULATOR="$ANDROID_HOME/emulator/emulator"
-          if [ ! -x "$EMULATOR" ]; then EMULATOR="$(command -v emulator)"; fi
           SDKMANAGER_LOG=sdkmanager.log
           AVDMANAGER_LOG=avdmanager.log
           EMULATOR_LOG=emulator.log
@@ -364,9 +355,24 @@ jobs:
             exit "$rc"
           }
           trap print_emulator_diagnostics ERR
+          ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager)"; fi
+          AVDMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          if [ ! -x "$AVDMANAGER" ]; then AVDMANAGER="$(command -v avdmanager)"; fi
+          EMULATOR="$(command -v emulator || true)"
+          if [ -z "$EMULATOR" ]; then EMULATOR="$ANDROID_HOME/emulator/emulator"; fi
           if [ "${SDK_CACHE_HIT:-false}" != "true" ]; then
             ( yes | "$SDKMANAGER" --licenses ) 2>&1 | tee "$SDKMANAGER_LOG" >/dev/null || true
             "$SDKMANAGER" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64" 2>&1 | tee -a "$SDKMANAGER_LOG"
+          fi
+          if [ -z "$EMULATOR" ] || [ ! -x "$EMULATOR" ]; then
+            EMULATOR="$(command -v emulator || true)"
+          fi
+          if [ -z "$EMULATOR" ] || [ ! -x "$EMULATOR" ]; then
+            EMULATOR="$ANDROID_HOME/emulator/emulator"
           fi
           if [ "${AVD_CACHE_HIT:-false}" != "true" ]; then
             echo "no" | "$AVDMANAGER" create avd -n spike-api35 -k "system-images;android-35;google_apis;x86_64" --force 2>&1 | tee "$AVDMANAGER_LOG"
