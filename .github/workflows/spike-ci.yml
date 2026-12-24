@@ -351,6 +351,13 @@ jobs:
                 tail -n 100 "$f" || true
               fi
             done
+            echo "===== ls -la $HOME/.android/avd ====="
+            ls -la "$HOME/.android/avd" || true
+            echo "===== find $HOME/.config -maxdepth 4 -name spike-api35* ====="
+            find "$HOME/.config" -maxdepth 4 -name 'spike-api35*' 2>/dev/null || true
+            echo "===== emulator -list-avds ====="
+            DIAG_EMULATOR="${EMULATOR:-$(command -v emulator || true)}"
+            if [ -n "$DIAG_EMULATOR" ]; then "$DIAG_EMULATOR" -list-avds || true; fi
             echo "::endgroup::"
             exit "$rc"
           }
@@ -358,6 +365,10 @@ jobs:
           ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           export ANDROID_HOME
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          unset XDG_CONFIG_HOME
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager)"; fi
           AVDMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
@@ -383,13 +394,14 @@ jobs:
             fi
             if [ -n "$DEVICE_ID" ]; then
               echo "Using AVD device preset: $DEVICE_ID"
-              "$AVDMANAGER" create avd --force -n spike-api35 -k "system-images;android-35;google_apis;x86_64" --device "$DEVICE_ID" < /dev/null 2>&1 | tee "$AVDMANAGER_LOG"
+              "$AVDMANAGER" create avd --force -n spike-api35 -k "system-images;android-35;google_apis;x86_64" --device "$DEVICE_ID" --path "$ANDROID_AVD_HOME/spike-api35.avd" < /dev/null 2>&1 | tee "$AVDMANAGER_LOG"
             else
               echo "No pixel device preset found; creating AVD without --device"
-              "$AVDMANAGER" create avd --force -n spike-api35 -k "system-images;android-35;google_apis;x86_64" < /dev/null 2>&1 | tee "$AVDMANAGER_LOG"
+              "$AVDMANAGER" create avd --force -n spike-api35 -k "system-images;android-35;google_apis;x86_64" --path "$ANDROID_AVD_HOME/spike-api35.avd" < /dev/null 2>&1 | tee "$AVDMANAGER_LOG"
             fi
           fi
-          test -d "$HOME/.android/avd/spike-api35.avd"
+          test -d "$ANDROID_AVD_HOME/spike-api35.avd"
+          test -f "$ANDROID_AVD_HOME/spike-api35.ini"
           nohup "$EMULATOR" -avd spike-api35 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > "$EMULATOR_LOG" 2>&1 < /dev/null &
           timeout 600 adb wait-for-device
           for i in $(seq 1 300); do
