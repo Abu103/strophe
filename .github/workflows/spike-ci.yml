@@ -383,10 +383,10 @@ jobs:
             fi
             if [ -n "$DEVICE_ID" ]; then
               echo "Using AVD device preset: $DEVICE_ID"
-              { yes no || true; } | "$AVDMANAGER" create avd -n spike-api35 -k "system-images;android-35;google_apis;x86_64" --device "$DEVICE_ID" --force 2>&1 | tee "$AVDMANAGER_LOG"
+              "$AVDMANAGER" create avd --force -n spike-api35 -k "system-images;android-35;google_apis;x86_64" --device "$DEVICE_ID" < /dev/null 2>&1 | tee "$AVDMANAGER_LOG"
             else
               echo "No pixel device preset found; creating AVD without --device"
-              { yes no || true; } | "$AVDMANAGER" create avd -n spike-api35 -k "system-images;android-35;google_apis;x86_64" --force 2>&1 | tee "$AVDMANAGER_LOG"
+              "$AVDMANAGER" create avd --force -n spike-api35 -k "system-images;android-35;google_apis;x86_64" < /dev/null 2>&1 | tee "$AVDMANAGER_LOG"
             fi
           fi
           test -d "$HOME/.android/avd/spike-api35.avd"
