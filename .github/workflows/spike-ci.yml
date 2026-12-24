@@ -24,9 +24,6 @@ jobs:
   windows-leak-probes:
     name: Windows bare harness and leak probes
     runs-on: windows-latest
-    env:
-      CARGO_HOME: ${{ runner.temp }}/cargo-home
-      CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -116,6 +113,9 @@ jobs:
 
       - name: Build Windows bare harness (release)
         shell: pwsh
+        env:
+          CARGO_HOME: ${{ runner.temp }}/cargo-home
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
         run: |
           $ErrorActionPreference = 'Stop'
           cargo build --release --manifest-path harness-windows/Cargo.toml
