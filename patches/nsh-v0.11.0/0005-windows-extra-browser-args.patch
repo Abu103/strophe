@@ -8,7 +8,7 @@ diff --git a/crates/nsh-platform-windows/src/native/web.rs b/crates/nsh-platform
      CreateCoreWebView2CompositionControllerCompletedHandler,
      CreateCoreWebView2EnvironmentCompletedHandler, CursorChangedEventHandler,
      DownloadStartingEventHandler, FocusChangedEventHandler, GetCookiesCompletedHandler,
-@@ -176,5 +177,6 @@
+@@ -176,4 +177,5 @@
          ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment,
          ICoreWebView2Environment2, ICoreWebView2Environment3, ICoreWebView2Environment10,
 +        ICoreWebView2EnvironmentOptions,
