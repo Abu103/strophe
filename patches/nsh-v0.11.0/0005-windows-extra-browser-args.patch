@@ -14,7 +14,7 @@ diff --git a/crates/nsh-platform-windows/src/native/web.rs b/crates/nsh-platform
 +        ICoreWebView2EnvironmentOptions,
          ICoreWebView2ExecuteScriptCompletedHandler, ICoreWebView2NewWindowRequestedEventArgs,
          ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2Profile8,
-@@ -4880,5 +4897,20 @@
+@@ -4880,5 +4897,21 @@
      // The URL schemes are registered now, for the browser process.
 -    let options = super::web_scheme::environment_options(folder);
 +    let mut options = super::web_scheme::environment_options(folder);
