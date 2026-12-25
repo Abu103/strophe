@@ -1,0 +1,279 @@
+diff --git a/crates/nsh-platform-windows/src/lib.rs b/crates/nsh-platform-windows/src/lib.rs
+index b6bdef0fc..f3819f5e9 100644
+--- a/crates/nsh-platform-windows/src/lib.rs
++++ b/crates/nsh-platform-windows/src/lib.rs
+@@ -97,6 +97,8 @@ pub use windows;
+ pub use crate::app::host_profile;
+ #[cfg(feature = "dev")]
+ pub use crate::app::set_root;
++#[cfg(feature = "webview")]
++pub use crate::native::{WebViewProfileInfo, web_view_profile_info};
+ pub use crate::{
+     app::{
+         AppOptions, AppSource, AppView, debug_output, fatal_error, run_app, set_components,
+diff --git a/crates/nsh-platform-windows/src/native.rs b/crates/nsh-platform-windows/src/native.rs
+index 576208e31..e20ba5a82 100644
+--- a/crates/nsh-platform-windows/src/native.rs
++++ b/crates/nsh-platform-windows/src/native.rs
+@@ -55,6 +55,8 @@ pub(crate) fn clear_thread_cache() {
+ #[cfg(feature = "webview")]
+ mod web;
+ #[cfg(feature = "webview")]
++pub use web::{WebViewProfileInfo, web_view_profile_info};
++#[cfg(feature = "webview")]
+ mod web_evaluation;
+ #[cfg(feature = "webview")]
+ mod web_input;
+diff --git a/crates/nsh-platform-windows/src/native/web.rs b/crates/nsh-platform-windows/src/native/web.rs
+index bb75adcac..ab610ee14 100644
+--- a/crates/nsh-platform-windows/src/native/web.rs
++++ b/crates/nsh-platform-windows/src/native/web.rs
+@@ -104,7 +104,7 @@ use std::{
+     path::{Path, PathBuf},
+     rc::{Rc, Weak},
+     sync::{
+-        Arc,
++        Arc, Mutex,
+         atomic::{AtomicBool, Ordering},
+     },
+ };
+@@ -200,6 +200,102 @@ use crate::{
+ /// Lets pages talk to the app: `window.nsh.postMessage(data)`.
+ const BRIDGE: &str = "window.nsh = window.nsh || { postMessage: function (data) { window.chrome.webview.postMessage(String(data)); } };";
+ 
++/// The engine profile and raw WebView2 handles of a live web view.
++/// The raw handles are COM interface pointers valid only on the UI thread
++/// while the view is alive; callers must not use them after it closes.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct WebViewProfileInfo {
++    /// The WebView2 profile name read back from the engine.
++    pub profile_name: String,
++    /// The profile folder path read back from the engine.
++    pub profile_path: String,
++    /// The engine reports the view as InPrivate.
++    pub in_private: bool,
++    /// Raw `ICoreWebView2Controller` pointer, for host-level control.
++    pub controller_handle: usize,
++    /// Raw `ICoreWebView2` pointer, for host-level page operations.
++    pub webview_handle: usize,
++}
++
++/// Live web views by node: their read-back profile and raw handles.
++/// Process-wide so the engine thread can read what the UI thread created.
++static WEBVIEW_PROFILES: Mutex<HashMap<NodeId, WebViewProfileInfo>> =
++    Mutex::new(HashMap::new());
++
++fn profile_registry() -> std::sync::MutexGuard<'static, HashMap<NodeId, WebViewProfileInfo>> {
++    WEBVIEW_PROFILES
++        .lock()
++        .unwrap_or_else(|poisoned| poisoned.into_inner())
++}
++
++/// The live WebView2 profile facts and handles of web view `node`.
++/// `None` before the controller exists, after it closes, or when the view
++/// failed closed.
++pub fn web_view_profile_info(node: NodeId) -> Option<WebViewProfileInfo> {
++    profile_registry().get(&node).cloned()
++}
++
++fn forget_profile(node: NodeId) {
++    profile_registry().remove(&node);
++}
++
++/// Validates a requested WebView2 profile name. The engine Default profile
++/// is never reachable from this fork.
++fn validate_profile_name(name: Option<&str>) -> Result<&str, &'static str> {
++    let Some(name) = name else {
++        return Err("profileName is required for every web view; the engine Default profile is not reachable");
++    };
++    if name.is_empty() {
++        return Err("profileName must not be empty");
++    }
++    if name.len() > 64 {
++        return Err("profileName must be at most 64 ASCII characters");
++    }
++    if name.eq_ignore_ascii_case("default") {
++        return Err("profileName must not be the engine Default profile");
++    }
++    if name.ends_with('.') || name.ends_with(' ') {
++        return Err("profileName must not end with a period or space");
++    }
++    let allowed = name.chars().all(|c| {
++        c.is_ascii_alphanumeric()
++            || matches!(c, '#' | '@' | '$' | '(' | ')' | '+' | '-' | '_' | '~' | '.' | ' ')
++    });
++    if !allowed {
++        return Err("profileName contains a character WebView2 does not allow");
++    }
++    Ok(name)
++}
++
++/// Reads back the profile name, path and InPrivate state of `webview`.
++fn read_profile(webview: &ICoreWebView2) -> Result<(String, String, bool), &'static str> {
++    let v13 = webview
++        .cast::<ICoreWebView2_13>()
++        .map_err(|_| "the WebView2 runtime cannot report the web view profile; update the runtime")?;
++    // SAFETY: WebView2 calls on the live core, on its thread; the strings
++    // are freed by `take_pwstr`.
++    unsafe {
++        let profile = v13
++            .Profile()
++            .map_err(|_| "cannot read the WebView2 profile")?;
++        let mut name = PWSTR::null();
++        profile
++            .ProfileName(&mut name)
++            .map_err(|_| "cannot read the WebView2 profile name")?;
++        let name = take_pwstr(name);
++        let mut path = PWSTR::null();
++        profile
++            .ProfilePath(&mut path)
++            .map_err(|_| "cannot read the WebView2 profile path")?;
++        let path = take_pwstr(path);
++        let mut private = BOOL(0);
++        profile
++            .IsInPrivateModeEnabled(&mut private)
++            .map_err(|_| "cannot read the WebView2 profile mode")?;
++        Ok((name, path, private.as_bool()))
++    }
++}
++
+ const VK_LEFT: u16 = 0x25;
+ const VK_RIGHT: u16 = 0x27;
+ const VK_BROWSER_BACK: u16 = 0xA6;
+@@ -1247,6 +1343,7 @@ impl WebItem {
+     /// has instead.
+     fn unavailable(&self, why: &str) {
+         self.failed.set(true);
++        forget_profile(self.id);
+         self.portal.borrow_mut().take();
+         static WARNED: AtomicBool = AtomicBool::new(false);
+         if !WARNED.swap(true, Ordering::Relaxed) {
+@@ -1277,22 +1374,31 @@ impl WebItem {
+         let Some(env) = env else {
+             return self.unavailable("no WebView2 environment");
+         };
+-        let (Ok(env3), Some(parent)) = (env.cast::<ICoreWebView2Environment3>(), self.hwnd())
++        let (Ok(_env3), Some(parent)) = (env.cast::<ICoreWebView2Environment3>(), self.hwnd())
+         else {
+             return self.unavailable("the WebView2 runtime cannot host it in a visual");
+         };
+-        let incognito = self.props.borrow().as_ref().is_some_and(|p| p.incognito);
+-        // InPrivate needs the controller options of WebView2 101 or later;
+-        // an older runtime would keep the page's data on disk.
+-        let private = match incognito.then(|| env.cast::<ICoreWebView2Environment10>()) {
+-            None => None,
+-            Some(Ok(env10)) => Some(env10),
+-            Some(Err(_)) => {
++        let props = self.props.borrow().clone();
++        let incognito = props.as_ref().is_some_and(|p| p.incognito);
++        let requested = props
++            .as_ref()
++            .and_then(|p| p.profile_name.as_deref());
++        let profile_name = match validate_profile_name(requested) {
++            Ok(name) => name.to_owned(),
++            Err(why) => return self.unavailable(why),
++        };
++        // Named profiles and InPrivate need the controller options of
++        // WebView2 101 or later; an older runtime would fall back to the
++        // engine Default profile, so it fails closed.
++        let env10 = match env.cast::<ICoreWebView2Environment10>() {
++            Ok(env10) => env10,
++            Err(_) => {
+                 return self.unavailable(
+-                    "the WebView2 runtime cannot make an incognito web view; version 101 or later can",
++                    "the WebView2 runtime cannot bind a named profile; version 101 or later can",
+                 );
+             }
+         };
++        let profile_hstr = HSTRING::from(profile_name);
+         *self.env.borrow_mut() = Some(env);
+         let weak = Rc::downgrade(self);
+         let handler = CreateCoreWebView2CompositionControllerCompletedHandler::create(Box::new(
+@@ -1335,17 +1441,17 @@ impl WebItem {
+         // SAFETY: calls on a live environment with the live window of this
+         // thread.
+         let made = unsafe {
+-            match &private {
+-                Some(env10) => env10
+-                    .CreateCoreWebView2ControllerOptions()
+-                    .and_then(|options| {
++            env10
++                .CreateCoreWebView2ControllerOptions()
++                .and_then(|options| {
++                    if incognito {
+                         options.SetIsInPrivateModeEnabled(true)?;
+-                        env10.CreateCoreWebView2CompositionControllerWithOptions(
+-                            parent, &options, &handler,
+-                        )
+-                    }),
+-                None => env3.CreateCoreWebView2CompositionController(parent, &handler),
+-            }
++                    }
++                    options.SetProfileName(&profile_hstr)?;
++                    env10.CreateCoreWebView2CompositionControllerWithOptions(
++                        parent, &options, &handler,
++                    )
++                })
+         };
+         if let Err(err) = made {
+             log::warn!("web view: cannot create a controller: {err}");
+@@ -1438,6 +1544,43 @@ impl WebItem {
+                 return self.unavailable("no WebView2 core");
+             }
+         };
++        let requested = self
++            .props
++            .borrow()
++            .as_ref()
++            .and_then(|p| p.profile_name.clone());
++        let Some(requested) = requested else {
++            // SAFETY: closes the controller just made; it is not used.
++            let _ = unsafe { controller.Close() };
++            return self.unavailable("profileName is required for every web view");
++        };
++        let (profile_name, profile_path, in_private) = match read_profile(&webview) {
++            Ok(profile) => profile,
++            Err(why) => {
++                // SAFETY: closes the controller just made; it is not used.
++                let _ = unsafe { controller.Close() };
++                return self.unavailable(why);
++            }
++        };
++        let incognito = self.props.borrow().as_ref().is_some_and(|p| p.incognito);
++        if !profile_name.eq_ignore_ascii_case(&requested) || in_private != incognito {
++            log::warn!(
++                "web view: profile read-back mismatch: requested {requested}, read back {profile_name}, in_private {in_private}, requested in_private {incognito}"
++            );
++            forget_profile(self.id);
++            // SAFETY: closes the controller just made; it is not used.
++            let _ = unsafe { controller.Close() };
++            return self.unavailable(
++                "the WebView2 profile read-back did not match the requested profile",
++            );
++        }
++        let profile_info = WebViewProfileInfo {
++            profile_name,
++            profile_path,
++            in_private,
++            controller_handle: controller.as_raw() as usize,
++            webview_handle: webview.as_raw() as usize,
++        };
+         // SAFETY: WebView2 calls on the live controller and web view on their thread.
+         unsafe {
+             if let Ok(c) = controller.cast::<ICoreWebView2Controller3>() {
+@@ -1520,6 +1663,7 @@ impl WebItem {
+             }
+         }
+         let _ = (current_parent, attached_target);
++        profile_registry().insert(self.id, profile_info);
+         *self.composition.borrow_mut() = Some(composition);
+         *self.controller.borrow_mut() = Some(controller);
+         self.evaluations.set_web(Some(webview.clone()));
+@@ -3555,6 +3699,7 @@ impl WebItem {
+         if self.closed.replace(true) {
+             return;
+         }
++        forget_profile(self.id);
+         self.bridge_pending.set(false);
+         self.abort_pending_actions("the web view went away");
+         self.evaluations.dispose();

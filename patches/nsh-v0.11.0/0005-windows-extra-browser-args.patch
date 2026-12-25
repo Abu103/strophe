@@ -1,0 +1,39 @@
+diff --git a/crates/nsh-platform-windows/src/native/web.rs b/crates/nsh-platform-windows/src/native/web.rs
+--- a/crates/nsh-platform-windows/src/native/web.rs
++++ b/crates/nsh-platform-windows/src/native/web.rs
+@@ -122,5 +122,6 @@
+     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+     CallDevToolsProtocolMethodCompletedHandler,
++    CoreWebView2EnvironmentOptions,
+     CreateCoreWebView2CompositionControllerCompletedHandler,
+     CreateCoreWebView2EnvironmentCompletedHandler, CursorChangedEventHandler,
+     DownloadStartingEventHandler, FocusChangedEventHandler, GetCookiesCompletedHandler,
+@@ -176,5 +177,6 @@
+         ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment,
+         ICoreWebView2Environment2, ICoreWebView2Environment3, ICoreWebView2Environment10,
++        ICoreWebView2EnvironmentOptions,
+         ICoreWebView2ExecuteScriptCompletedHandler, ICoreWebView2NewWindowRequestedEventArgs,
+         ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2Profile8,
+@@ -4880,5 +4897,20 @@
+     // The URL schemes are registered now, for the browser process.
+-    let options = super::web_scheme::environment_options(folder);
++    let mut options = super::web_scheme::environment_options(folder);
++    // Strophe fork: extra WebView2 browser arguments from the environment.
++    // The Spike 1 CI harness passes a fake media device, so getUserMedia
++    // reaches the permission prompt without real hardware. Applied only
++    // when no scheme options exist, so custom schemes keep registrations.
++    if options.is_none()
++        && let Ok(extra) = std::env::var("STROPHE_WEBVIEW_EXTRA_ARGS")
++    {
++        let extra = extra.trim();
++        if !extra.is_empty() {
++            let env_options = CoreWebView2EnvironmentOptions::default();
++            // SAFETY: the options object is owned by this thread until it is
++            // passed to WebView2 below.
++            unsafe { env_options.set_additional_browser_arguments(extra.to_owned()) };
++            options = Some(env_options.into());
++        }
++    }
+     let folder = HSTRING::from(folder);
+     // SAFETY: valid strings; the options and the handler are owned COM
+     // objects that live through the call, and the loader keeps the handler

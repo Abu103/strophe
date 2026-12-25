@@ -34,6 +34,8 @@ Baseline sample size, cold start and input checklist recorded (yes / no):
 
 ## Observations
 
+Automated evidence: `.github/workflows/spike1-ci.yml` job `windows-spike1`, artifact `spike1-windows-report` (verdicts `fail-closed.json`, `phase1.json`, `restore.json`). The harness "Default" slot is a third named profile (`S1_<run>_Default`) because the fork bans the engine Default profile name; the forced-failure phase checks that a request for `Default` creates no view. Popups use WebView2's own default popup window in the same profile; same-handler parity is an estimate in the patch table.
+
 Leak-probe run ids:
 Renderer crash and process kill results:
 Latency p50 / p95 / max per case (warm, cold, restart) and camera comparison:

@@ -1,0 +1,103 @@
+diff --git a/crates/nsh-core/src/core/helpers.rs b/crates/nsh-core/src/core/helpers.rs
+index e032d8561..d7a85bda8 100644
+--- a/crates/nsh-core/src/core/helpers.rs
++++ b/crates/nsh-core/src/core/helpers.rs
+@@ -86,6 +86,7 @@ pub(super) fn apply_native(control: &mut NativeProps, prop: NativeProp) {
+         (NativeProps::WebView(p), P::JavaScriptEnabled(v)) => p.javascript_enabled = v,
+         (NativeProps::WebView(p), P::BackForwardGestures(v)) => p.back_forward_gestures = v,
+         (NativeProps::WebView(p), P::Incognito(v)) => p.incognito = v,
++        (NativeProps::WebView(p), P::ProfileName(v)) => p.profile_name = v,
+         (NativeProps::WebView(p), P::Zoomable(v)) => p.zoomable = v,
+         (NativeProps::WebView(p), P::UrlSchemes(v)) => p.url_schemes = v,
+         (NativeProps::WebView(p), P::DeferDownloads(v)) => p.defer_downloads = v,
+diff --git a/crates/nsh-core/src/core/props.rs b/crates/nsh-core/src/core/props.rs
+index e86325e5b..e570e4ef7 100644
+--- a/crates/nsh-core/src/core/props.rs
++++ b/crates/nsh-core/src/core/props.rs
+@@ -2597,6 +2597,7 @@ impl<M: TextEngine> Core<M> {
+                     && matches!(
+                         prop,
+                         NativeProp::Incognito(_)
++                            | NativeProp::ProfileName(_)
+                             | NativeProp::Zoomable(_)
+                             | NativeProp::UrlSchemes(_)
+                     );
+@@ -2610,6 +2611,10 @@ impl<M: TextEngine> Core<M> {
+                 if sent && let Some(NativeProps::WebView(p)) = node.rare().control.as_deref() {
+                     let changed = match &prop {
+                         NativeProp::Incognito(on) => Some(("`incognito` is", *on != p.incognito)),
++                        NativeProp::ProfileName(name) => Some((
++                            "`profileName` is",
++                            name.as_deref() != p.profile_name.as_deref(),
++                        )),
+                         NativeProp::Zoomable(on) => Some(("`zoomable` is", *on != p.zoomable)),
+                         // A re-render builds new handlers: only a change
+                         // of the schemes served is worth a warning.
+@@ -2648,6 +2653,7 @@ impl<M: TextEngine> Core<M> {
+                                 && *n == id
+                             {
+                                 queued.incognito = now.incognito;
++                                queued.profile_name = now.profile_name.clone();
+                                 queued.zoomable = now.zoomable;
+                                 queued.url_schemes = now.url_schemes.clone();
+                             }
+diff --git a/crates/nsh-core/src/element/host.rs b/crates/nsh-core/src/element/host.rs
+index 11defa978..a7ccb06f4 100644
+--- a/crates/nsh-core/src/element/host.rs
++++ b/crates/nsh-core/src/element/host.rs
+@@ -1884,6 +1884,15 @@ impl WebView {
+         self.set(Prop::Native(NativeProp::Incognito(incognito)))
+     }
+ 
++    /// The WebView2 profile the web view uses (`profileName`). Required on
++    /// Windows in this fork: the view fails closed when it is missing, names
++    /// the engine `Default` profile, or reads back as a different profile.
++    /// Other platforms ignore it. Read when the web view is made, so it
++    /// takes a value, not a signal.
++    pub fn profile_name(self, name: impl Into<Arc<str>>) -> Self {
++        self.set(Prop::Native(NativeProp::ProfileName(Some(name.into()))))
++    }
++
+     /// Lets the person pinch to zoom the page, also past its viewport's
+     /// scale limits (default no: each platform's own behavior, see the
+     /// `zoomable` prop). Read when the web view is made, as
+diff --git a/crates/nsh-core/src/mount.rs b/crates/nsh-core/src/mount.rs
+index 4b77a0d49..6b50e6682 100644
+--- a/crates/nsh-core/src/mount.rs
++++ b/crates/nsh-core/src/mount.rs
+@@ -93,6 +93,9 @@ pub struct WebProps {
+     /// HTTP cache and no saved form data). Read when the platform makes the
+     /// web view: the core keeps it from changing afterwards.
+     pub incognito: bool,
++    /// WebView2 profile name (`profileName`). Read when the platform makes
++    /// the web view: the core keeps it from changing afterwards.
++    pub profile_name: Option<Arc<str>>,
+     /// The person can pinch to zoom the page, past its viewport's scale
+     /// limits. Read when the platform makes the web view, as `incognito`.
+     pub zoomable: bool,
+@@ -122,6 +125,7 @@ impl Default for WebProps {
+             javascript_enabled: true,
+             back_forward_gestures: false,
+             incognito: false,
++            profile_name: None,
+             zoomable: false,
+             url_schemes: Vec::new(),
+             defer_downloads: false,
+diff --git a/crates/nsh-core/src/ops.rs b/crates/nsh-core/src/ops.rs
+index 3494287c3..2c0bcffa7 100644
+--- a/crates/nsh-core/src/ops.rs
++++ b/crates/nsh-core/src/ops.rs
+@@ -4719,6 +4719,13 @@ pub enum NativeProp {
+     /// (with a warning): render a new element to change it.
+     #[prop(js = "incognito", on = WEBVIEW)]
+     Incognito(bool),
++    /// `profileName` (Windows web views): the WebView2 profile the view
++    /// uses. Applied when the controller is created, read back and compared
++    /// before the first navigation; missing, reserved (`Default`) or
++    /// mismatched names destroy the controller and show no page. Read when
++    /// the web view is made; a later change is ignored with a warning.
++    #[prop(js = "profileName", on = WEBVIEW)]
++    ProfileName(Option<Arc<str>>),
+     /// `zoomable` (web views): the person can pinch to zoom the page, also
+     /// past the scale limits of its viewport (Android's built-in zoom with
+     /// no on-screen buttons, WebKit ignoring the viewport's scale limits on

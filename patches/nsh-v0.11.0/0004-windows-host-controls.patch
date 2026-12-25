@@ -1,0 +1,462 @@
+diff --git a/crates/nsh-platform-windows/src/native/web.rs b/crates/nsh-platform-windows/src/native/web.rs
+index 951c75a..d890c11 100644
+--- a/crates/nsh-platform-windows/src/native/web.rs
++++ b/crates/nsh-platform-windows/src/native/web.rs
+@@ -104,8 +104,8 @@ use std::{
+     path::{Path, PathBuf},
+     rc::{Rc, Weak},
+     sync::{
+-        Arc, Mutex,
+-        atomic::{AtomicBool, Ordering},
++        Arc, LazyLock, Mutex,
++        atomic::{AtomicBool, AtomicU64, Ordering},
+     },
+ };
+ 
+@@ -123,7 +123,7 @@ use webview2_com::{
+     CallDevToolsProtocolMethodCompletedHandler,
+     CreateCoreWebView2CompositionControllerCompletedHandler,
+     CreateCoreWebView2EnvironmentCompletedHandler, CursorChangedEventHandler,
+-    DownloadStartingEventHandler, FocusChangedEventHandler,
++    DownloadStartingEventHandler, FocusChangedEventHandler, GetCookiesCompletedHandler,
+     Microsoft::Web::WebView2::Win32::{
+         COREWEBVIEW2_COLOR, COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON,
+         COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_HASH_MISMATCH,
+@@ -143,7 +143,9 @@ use webview2_com::{
+         COREWEBVIEW2_MOUSE_EVENT_KIND_MIDDLE_BUTTON_UP, COREWEBVIEW2_MOUSE_EVENT_KIND_MOVE,
+         COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_DOUBLE_CLICK,
+         COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_DOWN,
+-        COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_UP, COREWEBVIEW2_MOUSE_EVENT_KIND_WHEEL,
++        COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_UP,         COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
++        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
++        COREWEBVIEW2_MOUSE_EVENT_KIND_WHEEL,
+         COREWEBVIEW2_MOUSE_EVENT_KIND_X_BUTTON_DOUBLE_CLICK,
+         COREWEBVIEW2_MOUSE_EVENT_KIND_X_BUTTON_DOWN, COREWEBVIEW2_MOUSE_EVENT_KIND_X_BUTTON_UP,
+         COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS, COREWEBVIEW2_MOVE_FOCUS_REASON,
+@@ -155,19 +157,22 @@ use webview2_com::{
+         COREWEBVIEW2_PREFERRED_COLOR_SCHEME, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
+         COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT, COREWEBVIEW2_PROCESS_FAILED_KIND,
+         COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+-        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED, COREWEBVIEW2_WEB_ERROR_STATUS,
++        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,         COREWEBVIEW2_WEB_ERROR_STATUS,
+         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, ICoreWebView2, ICoreWebView2_2,
+-        ICoreWebView2_4, ICoreWebView2_13, ICoreWebView2CompositionController,
+-        ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Controller3,
+-        ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
++        ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_13, ICoreWebView2_19,
++        ICoreWebView2CompositionController, ICoreWebView2Controller,
++        ICoreWebView2Controller2, ICoreWebView2Controller3, ICoreWebView2Cookie,
++        ICoreWebView2CookieList, ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
+         ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment,
+         ICoreWebView2Environment2, ICoreWebView2Environment3, ICoreWebView2Environment10,
+-        ICoreWebView2ExecuteScriptCompletedHandler, ICoreWebView2Settings2, ICoreWebView2Settings6,
++        ICoreWebView2ExecuteScriptCompletedHandler, ICoreWebView2NewWindowRequestedEventArgs,
++        ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2Profile8,
++        ICoreWebView2Settings2, ICoreWebView2Settings6,
+     },
+     MoveFocusRequestedEventHandler, NavigationCompletedEventHandler,
+     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+     PermissionRequestedEventHandler, ProcessFailedEventHandler, StateChangedEventHandler,
+-    WebResourceRequestedEventHandler, take_pwstr,
++    TrySuspendCompletedHandler, WebResourceRequestedEventHandler, take_pwstr,
+ };
+ use windows::{
+     Win32::{
+@@ -216,8 +221,8 @@ pub struct WebViewProfileInfo {
+ 
+ /// Live web views by node: their read-back profile and raw handles.
+ /// Process-wide so the engine thread can read what the UI thread created.
+-static WEBVIEW_PROFILES: Mutex<HashMap<NodeId, WebViewProfileInfo>> =
+-    Mutex::new(HashMap::new());
++static WEBVIEW_PROFILES: LazyLock<Mutex<HashMap<NodeId, WebViewProfileInfo>>> =
++    LazyLock::new(|| Mutex::new(HashMap::new()));
+ 
+ fn profile_registry() -> std::sync::MutexGuard<'static, HashMap<NodeId, WebViewProfileInfo>> {
+     WEBVIEW_PROFILES
+@@ -225,6 +230,249 @@ fn profile_registry() -> std::sync::MutexGuard<'static, HashMap<NodeId, WebViewP
+         .unwrap_or_else(|poisoned| poisoned.into_inner())
+ }
+ 
++/// A camera or microphone request held for the app to answer.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct PermissionPrompt {
++    /// Request id passed to [`web_view_answer_permission`].
++    pub id: u64,
++    /// The web view node that asked.
++    pub node: NodeId,
++    /// The WebView2 profile name the view is bound to.
++    pub profile_name: String,
++    /// Scheme, host and port only; never a path or query.
++    pub origin: String,
++    /// `camera` or `microphone`.
++    pub kind: String,
++}
++
++/// COM objects that may only be touched on the UI thread.
++struct UiOnly<T>(T);
++// SAFETY: every access to the value happens on the UI thread: the request is
++// queued there, answered from a UI-thread poll and dropped on view close; the
++// mutex only guards the map, not cross-thread use of the COM objects.
++unsafe impl<T> Send for UiOnly<T> {}
++
++struct PendingPermission {
++    prompt: PermissionPrompt,
++    args: UiOnly<ICoreWebView2PermissionRequestedEventArgs>,
++    deferral: UiOnly<ICoreWebView2Deferral>,
++}
++
++/// Opt-in new-window handling per node: true leaves the request to WebView2.
++static POPUP_ALLOW: LazyLock<Mutex<HashMap<NodeId, bool>>> =
++    LazyLock::new(|| Mutex::new(HashMap::new()));
++/// Opt-in permission prompt mode per node: true defers camera and microphone.
++static PROMPT_PERMISSIONS: LazyLock<Mutex<HashMap<NodeId, bool>>> =
++    LazyLock::new(|| Mutex::new(HashMap::new()));
++/// Camera and microphone requests waiting for the app's answer.
++static PENDING_PERMISSIONS: LazyLock<Mutex<HashMap<u64, PendingPermission>>> =
++    LazyLock::new(|| Mutex::new(HashMap::new()));
++static NEXT_PERMISSION_ID: AtomicU64 = AtomicU64::new(1);
++/// Cookie-name request results, by request id.
++static COOKIE_REQUEST_RESULTS: LazyLock<Mutex<HashMap<u64, Result<Vec<String>, String>>>> =
++    LazyLock::new(|| Mutex::new(HashMap::new()));
++static NEXT_COOKIE_REQUEST: AtomicU64 = AtomicU64::new(1);
++/// TrySuspend results, by node.
++static SUSPEND_RESULTS: LazyLock<Mutex<HashMap<NodeId, bool>>> =
++    LazyLock::new(|| Mutex::new(HashMap::new()));
++
++fn lock<T>(mutex: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
++    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
++}
++
++/// The live core of web view `node`, borrowed from the registry without
++/// taking a COM reference. Valid only on the UI thread while the view is alive.
++fn live_webview(node: NodeId) -> Result<std::mem::ManuallyDrop<ICoreWebView2>, String> {
++    let info = profile_registry()
++        .get(&node)
++        .cloned()
++        .ok_or_else(|| "no live web view for node".to_owned())?;
++    if info.webview_handle == 0 {
++        return Err("web view handle is missing".into());
++    }
++    // SAFETY: the registry holds the live COM pointer on this thread while the
++    // view is alive; `ManuallyDrop` keeps it borrowed, so no AddRef/Release.
++    Ok(std::mem::ManuallyDrop::new(unsafe {
++        ICoreWebView2::from_raw(info.webview_handle as *mut std::ffi::c_void)
++    }))
++}
++
++fn origin_of(url: &str) -> String {
++    let Some((scheme, rest)) = url.split_once("://") else {
++        return String::new();
++    };
++    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
++    let host = authority.rsplit('@').next().unwrap_or(authority);
++    format!("{scheme}://{host}")
++}
++
++/// Lets pages of `node` open new windows (`window.open`, `target="_blank"`).
++/// Off by default: blocked as in stock NSH. On, WebView2 opens its own popup
++/// window in the same environment and profile; it has no NSH handlers.
++pub fn web_view_set_popups(node: NodeId, allow: bool) {
++    lock(&POPUP_ALLOW).insert(node, allow);
++}
++
++fn popups_allowed(node: NodeId) -> bool {
++    lock(&POPUP_ALLOW).get(&node).copied().unwrap_or(false)
++}
++
++/// When on, camera and microphone requests on `node` are queued for the app
++/// instead of being auto-allowed or auto-denied by the webview capability.
++pub fn web_view_set_permission_prompt(node: NodeId, enabled: bool) {
++    lock(&PROMPT_PERMISSIONS).insert(node, enabled);
++}
++
++fn prompt_permissions(node: NodeId) -> bool {
++    lock(&PROMPT_PERMISSIONS).get(&node).copied().unwrap_or(false)
++}
++
++/// Requests waiting for an answer, oldest first.
++pub fn web_view_pending_permissions() -> Vec<PermissionPrompt> {
++    let mut prompts: Vec<PermissionPrompt> = lock(&PENDING_PERMISSIONS)
++        .values()
++        .map(|pending| pending.prompt.clone())
++        .collect();
++    prompts.sort_by_key(|prompt| prompt.id);
++    prompts
++}
++
++/// Answers one permission request: sets the state and completes its deferral.
++pub fn web_view_answer_permission(id: u64, allow: bool) -> Result<(), String> {
++    let pending = lock(&PENDING_PERMISSIONS)
++        .remove(&id)
++        .ok_or_else(|| "unknown permission request".to_owned())?;
++    let state = if allow {
++        COREWEBVIEW2_PERMISSION_STATE_ALLOW
++    } else {
++        COREWEBVIEW2_PERMISSION_STATE_DENY
++    };
++    // SAFETY: WebView2 calls on the live event and deferral. Callers run on
++    // the UI thread, where the request arrived.
++    unsafe {
++        pending
++            .args
++            .0
++            .SetState(state)
++            .map_err(|err| format!("cannot set permission state: {err}"))?;
++        pending
++            .deferral
++            .0
++            .Complete()
++            .map_err(|err| format!("cannot complete permission deferral: {err}"))?;
++    }
++    Ok(())
++}
++
++/// Asks the WebView2 cookie manager of `node` for the cookie names at `uri`.
++/// Returns a request id for [`web_view_cookie_names_take`]. Values never leave.
++pub fn web_view_cookie_names_request(node: NodeId, uri: &str) -> Result<u64, String> {
++    let webview = live_webview(node)?;
++    let v2 = webview
++        .cast::<ICoreWebView2_2>()
++        .map_err(|_| "the WebView2 runtime cannot read cookies".to_owned())?;
++    // SAFETY: calls on the live web view of this thread.
++    let manager = unsafe { v2.CookieManager() }
++        .map_err(|err| format!("cannot get the cookie manager: {err}"))?;
++    let id = NEXT_COOKIE_REQUEST.fetch_add(1, Ordering::Relaxed);
++    let handler = GetCookiesCompletedHandler::create(Box::new(move |result, list| {
++        let value = if result.is_ok() {
++            collect_cookie_names(list)
++        } else {
++            Err(format!("GetCookies failed: {result:?}"))
++        };
++        lock(&COOKIE_REQUEST_RESULTS).insert(id, value);
++        Ok(())
++    }));
++    // SAFETY: calls on the live cookie manager with its completion handler.
++    unsafe { manager.GetCookies(&HSTRING::from(uri), &handler) }
++        .map_err(|err| format!("GetCookies failed to start: {err}"))?;
++    Ok(id)
++}
++
++fn collect_cookie_names(list: Option<ICoreWebView2CookieList>) -> Result<Vec<String>, String> {
++    let Some(list) = list else {
++        return Err("GetCookies returned no list".into());
++    };
++    let mut count = 0u32;
++    // SAFETY: calls on the live cookie list, on its thread.
++    unsafe { list.Count(&mut count) }.map_err(|err| format!("cannot count cookies: {err}"))?;
++    let mut names = Vec::with_capacity(count as usize);
++    for index in 0..count {
++        // SAFETY: `index` is below `Count`; each cookie and its name string are
++        // released or taken here.
++        let cookie: ICoreWebView2Cookie = unsafe { list.GetValueAtIndex(index) }
++            .map_err(|err| format!("cannot read cookie {index}: {err}"))?;
++        let mut name = PWSTR::null();
++        let name = unsafe { cookie.Name(&mut name) }
++            .map(|()| take_pwstr(name))
++            .map_err(|err| format!("cannot read cookie name {index}: {err}"))?;
++        names.push(name);
++    }
++    names.sort();
++    Ok(names)
++}
++
++/// Takes the cookie-name result of a request, once ready.
++pub fn web_view_cookie_names_take(request: u64) -> Option<Result<Vec<String>, String>> {
++    lock(&COOKIE_REQUEST_RESULTS).remove(&request)
++}
++
++/// Sets the WebView2 memory usage target for `node` (low or normal).
++pub fn web_view_set_memory_target(node: NodeId, low: bool) -> Result<(), String> {
++    let webview = live_webview(node)?;
++    let v19 = webview
++        .cast::<ICoreWebView2_19>()
++        .map_err(|_| "the WebView2 runtime cannot set a memory usage target".to_owned())?;
++    let level = if low {
++        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
++    } else {
++        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
++    };
++    // SAFETY: a call on the live web view of this thread.
++    unsafe { v19.SetMemoryUsageTargetLevel(level) }
++        .map_err(|err| format!("cannot set the memory usage target: {err}"))
++}
++
++/// Asks WebView2 to suspend the hidden web view `node`. Read the result with
++/// [`web_view_try_suspend_result`]. A visible view cannot be suspended.
++pub fn web_view_try_suspend(node: NodeId) -> Result<(), String> {
++    let webview = live_webview(node)?;
++    let v3 = webview
++        .cast::<ICoreWebView2_3>()
++        .map_err(|_| "the WebView2 runtime cannot suspend a web view".to_owned())?;
++    lock(&SUSPEND_RESULTS).remove(&node);
++    let handler = TrySuspendCompletedHandler::create(Box::new(move |result, ok| {
++        if result.is_ok() {
++            lock(&SUSPEND_RESULTS).insert(node, ok);
++        }
++        Ok(())
++    }));
++    // SAFETY: a call on the live web view with its completion handler.
++    unsafe { v3.TrySuspend(&handler) }
++        .map_err(|err| format!("TrySuspend failed to start: {err}"))
++}
++
++/// The TrySuspend result for `node`, once ready.
++pub fn web_view_try_suspend_result(node: NodeId) -> Option<bool> {
++    lock(&SUSPEND_RESULTS).get(&node).copied()
++}
++
++/// Deletes the WebView2 profile data of `node` through its live view.
++pub fn web_view_delete_profile(node: NodeId) -> Result<(), String> {
++    let webview = live_webview(node)?;
++    let v13 = webview
++        .cast::<ICoreWebView2_13>()
++        .map_err(|_| "the WebView2 runtime cannot report the web view profile".to_owned())?;
++    // SAFETY: calls on the live web view and its profile, on its thread.
++    let profile = unsafe { v13.Profile() }
++        .map_err(|err| format!("cannot read the WebView2 profile: {err}"))?;
++    let profile = profile
++        .cast::<ICoreWebView2Profile8>()
++        .map_err(|_| "the WebView2 runtime cannot delete a profile".to_owned())?;
++    unsafe { profile.Delete() }.map_err(|err| format!("cannot delete the profile: {err}"))
++}
++
+ /// The live WebView2 profile facts and handles of web view `node`.
+ /// `None` before the controller exists, after it closes, or when the view
+ /// failed closed.
+@@ -234,6 +482,27 @@ pub fn web_view_profile_info(node: NodeId) -> Option<WebViewProfileInfo> {
+ 
+ fn forget_profile(node: NodeId) {
+     profile_registry().remove(&node);
++    lock(&POPUP_ALLOW).remove(&node);
++    lock(&PROMPT_PERMISSIONS).remove(&node);
++    lock(&SUSPEND_RESULTS).remove(&node);
++    // Do not leave a page hanging on a request whose view is gone.
++    let stale: Vec<u64> = {
++        let pending = lock(&PENDING_PERMISSIONS);
++        pending
++            .iter()
++            .filter(|(_, request)| request.prompt.node == node)
++            .map(|(id, _)| *id)
++            .collect()
++    };
++    for id in stale {
++        if let Some(request) = lock(&PENDING_PERMISSIONS).remove(&id) {
++            // SAFETY: WebView2 calls on the live event and deferral.
++            unsafe {
++                let _ = request.args.0.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
++                let _ = request.deferral.0.Complete();
++            }
++        }
++    }
+ }
+ 
+ /// Validates a requested WebView2 profile name. The engine Default profile
+@@ -1743,6 +2012,38 @@ impl WebItem {
+                 // Other permissions keep WebView2's own handling.
+                 _ => return Ok(()),
+             };
++            // Strophe fork: prompt mode hands camera and microphone to the
++            // app through a deferral instead of the webview capability.
++            if prompt_permissions(item.id) {
++                // SAFETY: WebView2 calls on the live event.
++                let deferral = unsafe { args.GetDeferral() }?;
++                let mut uri = PWSTR::null();
++                let url = unsafe { args.Uri(&mut uri).map(|()| take_pwstr(uri)) }.unwrap_or_default();
++                let profile_name = item
++                    .props
++                    .borrow()
++                    .as_ref()
++                    .and_then(|p| p.profile_name.as_deref())
++                    .unwrap_or_default()
++                    .to_owned();
++                let id = NEXT_PERMISSION_ID.fetch_add(1, Ordering::Relaxed);
++                let prompt = PermissionPrompt {
++                    id,
++                    node: item.id,
++                    profile_name,
++                    origin: origin_of(&url),
++                    kind: media.as_str().to_owned(),
++                };
++                lock(&PENDING_PERMISSIONS).insert(
++                    id,
++                    PendingPermission {
++                        prompt,
++                        args: UiOnly(args.clone()),
++                        deferral: UiOnly(deferral),
++                    },
++                );
++                return Ok(());
++            }
+             let state = if item.allows_media(media) {
+                 COREWEBVIEW2_PERMISSION_STATE_ALLOW
+             } else {
+@@ -1770,19 +2071,24 @@ impl WebItem {
+         let weak = Rc::downgrade(self);
+         let popup = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+             let Some(args) = args else { return Ok(()) };
+-            // A new window (`target="_blank"`, `window.open`) opens nothing,
+-            // as on the other platforms: WebView2's own would be a browser
+-            // window of its own, whose pages no handler of this view sees
+-            // (neither the `webview` capability's hosts nor its media,
+-            // nor the downloads the app holds).
+-            // SAFETY: a WebView2 call on the live event.
+-            unsafe { args.SetHandled(true)? };
+             let Some(item) = weak.upgrade().filter(|item| item.is_active()) else {
++                // SAFETY: a WebView2 call on the live event.
++                unsafe { args.SetHandled(true)? };
+                 return Ok(());
+             };
+             let mut uri = PWSTR::null();
+             // SAFETY: as above; the string is taken over.
+             let url = unsafe { args.Uri(&mut uri).map(|()| take_pwstr(uri)) }.unwrap_or_default();
++            // Strophe fork: an opted-in view leaves the request unhandled, so
++            // WebView2 opens its own popup window in the same environment and
++            // profile. That window has no NSH handlers of this view.
++            if popups_allowed(item.id) && item.allows(&url, false) {
++                return Ok(());
++            }
++            // Otherwise a new window (`target="_blank"`, `window.open`) opens
++            // nothing, as on the other platforms.
++            // SAFETY: a WebView2 call on the live event.
++            unsafe { args.SetHandled(true)? };
+             if !item.allows(&url, false) {
+                 item.navigation_refused(&url);
+             }
+diff --git a/crates/nsh-platform-windows/src/native.rs b/crates/nsh-platform-windows/src/native.rs
+index e20ba5a..2cded30 100644
+--- a/crates/nsh-platform-windows/src/native.rs
++++ b/crates/nsh-platform-windows/src/native.rs
+@@ -55,7 +55,13 @@ pub(crate) fn clear_thread_cache() {
+ #[cfg(feature = "webview")]
+ mod web;
+ #[cfg(feature = "webview")]
+-pub use web::{WebViewProfileInfo, web_view_profile_info};
++pub use web::{
++    PermissionPrompt, WebViewProfileInfo, web_view_answer_permission,
++    web_view_cookie_names_request, web_view_cookie_names_take, web_view_delete_profile,
++    web_view_pending_permissions, web_view_profile_info, web_view_set_memory_target,
++    web_view_set_permission_prompt, web_view_set_popups, web_view_try_suspend,
++    web_view_try_suspend_result,
++};
+ #[cfg(feature = "webview")]
+ mod web_evaluation;
+ #[cfg(feature = "webview")]
+diff --git a/crates/nsh-platform-windows/src/lib.rs b/crates/nsh-platform-windows/src/lib.rs
+index f3819f5..3b70d27 100644
+--- a/crates/nsh-platform-windows/src/lib.rs
++++ b/crates/nsh-platform-windows/src/lib.rs
+@@ -98,7 +98,13 @@ pub use crate::app::host_profile;
+ #[cfg(feature = "dev")]
+ pub use crate::app::set_root;
+ #[cfg(feature = "webview")]
+-pub use crate::native::{WebViewProfileInfo, web_view_profile_info};
++pub use crate::native::{
++    PermissionPrompt, WebViewProfileInfo, web_view_answer_permission,
++    web_view_cookie_names_request, web_view_cookie_names_take, web_view_delete_profile,
++    web_view_pending_permissions, web_view_profile_info, web_view_set_memory_target,
++    web_view_set_permission_prompt, web_view_set_popups, web_view_try_suspend,
++    web_view_try_suspend_result,
++};
+ pub use crate::{
+     app::{
+         AppOptions, AppSource, AppView, debug_output, fatal_error, run_app, set_components,

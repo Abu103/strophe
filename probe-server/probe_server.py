@@ -152,6 +152,7 @@ class ProbeState:
             entry = rs["slots"][slot]
             entry["probe"] = result
             entry["probe_at"] = utcnow()
+            entry["probe_seq"] = int(entry.get("probe_seq", 0)) + 1
             self._persist()
 
     def record_echo(self, run, slot, cookies):
@@ -426,6 +427,7 @@ def compute_verdict(run_id, state_obj):
             "set": bool(slots_in[slot].get("set")),
             "set_at": slots_in[slot].get("set_at"),
             "probe_at": slots_in[slot].get("probe_at"),
+            "probe_seq": int(slots_in[slot].get("probe_seq", 0)),
             "probed": probe is not None,
             "status": status,
             "stores": observed_stores,
@@ -1086,7 +1088,7 @@ class ProbeHandler(BaseHTTPRequestHandler):
             return
         if path == "/popup":
             run, slot = self.require_run_slot(params)
-            self.send_html(200, self.popup_page(run, slot))
+            self.send_html(200, self.popup_page(run, slot, params.get("auto") == "1"))
             return
         if path == "/popup/child":
             run, slot = self.require_run_slot(params)
@@ -1324,7 +1326,7 @@ self.addEventListener("message", (event) => {
         ]
         self._send(200, "download ok run=%s slot=%s\n" % (run, slot), "text/plain; charset=utf-8", extra_headers=extra)
 
-    def popup_page(self, run, slot):
+    def popup_page(self, run, slot, auto=False):
         child = "/popup/child?run=%s&slot=%s&via=target_blank" % (html.escape(run), html.escape(slot))
         body = """
 <p>Run <code>%s</code>, slot <code>%s</code>. Open a child page two ways. Each child page reports its own stores to <code>/report</code> as type <code>popup</code>.</p>
@@ -1334,6 +1336,13 @@ self.addEventListener("message", (event) => {
 <p>If the harness blocks new windows, both fail and the popup expectation is recorded as blocked.</p>
 """ % (html.escape(run), html.escape(slot), child)
         script = client_js(run, slot) + POPUP_JS
+        if auto:
+            script += """
+if (new URL(location.href).searchParams.get("auto") === "1") {
+  document.getElementById("open-window").click();
+  document.getElementById("open-blank").click();
+}
+"""
         return page("Popup run %s slot %s" % (run, slot), body, script)
 
     def popup_child_page(self, run, slot):

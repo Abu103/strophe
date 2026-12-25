@@ -44,3 +44,6 @@ bin/
 # OS and editor noise
 .DS_Store
 Thumbs.db
+
+# Pinned NSH fork materialized by tools/setup-nsh (clone tag + patches).
+vendor/nsh/

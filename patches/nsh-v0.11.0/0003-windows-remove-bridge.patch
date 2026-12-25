@@ -1,0 +1,85 @@
+diff --git a/crates/nsh-platform-windows/src/native/web.rs b/crates/nsh-platform-windows/src/native/web.rs
+index ab610ee14..951c75afc 100644
+--- a/crates/nsh-platform-windows/src/native/web.rs
++++ b/crates/nsh-platform-windows/src/native/web.rs
+@@ -167,7 +167,7 @@ use webview2_com::{
+     MoveFocusRequestedEventHandler, NavigationCompletedEventHandler,
+     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+     PermissionRequestedEventHandler, ProcessFailedEventHandler, StateChangedEventHandler,
+-    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
++    WebResourceRequestedEventHandler, take_pwstr,
+ };
+ use windows::{
+     Win32::{
+@@ -197,9 +197,6 @@ use crate::{
+     view::{Hosted, ItemPointer, NshView},
+ };
+ 
+-/// Lets pages talk to the app: `window.nsh.postMessage(data)`.
+-const BRIDGE: &str = "window.nsh = window.nsh || { postMessage: function (data) { window.chrome.webview.postMessage(String(data)); } };";
+-
+ /// The engine profile and raw WebView2 handles of a live web view.
+ /// The raw handles are COM interface pointers valid only on the UI thread
+ /// while the view is alive; callers must not use them after it closes.
+@@ -1602,23 +1599,6 @@ impl WebItem {
+                     }
+                 }
+             }
+-            self.bridge_pending.set(true);
+-            let me = self.me.borrow().clone();
+-            let bridge_handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(
+-                Box::new(move |_result, _id| {
+-                    if let Some(item) = me.upgrade() {
+-                        item.bridge_pending.set(false);
+-                        item.flush_pending_actions();
+-                    }
+-                    Ok(())
+-                }),
+-            );
+-            if webview
+-                .AddScriptToExecuteOnDocumentCreated(&HSTRING::from(BRIDGE), &bridge_handler)
+-                .is_err()
+-            {
+-                self.bridge_pending.set(false);
+-            }
+         }
+         self.listen_downloads(&webview);
+         self.listen(&webview);
+@@ -1748,29 +1728,6 @@ impl WebItem {
+             Ok(())
+         }));
+         let weak = Rc::downgrade(self);
+-        let message = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+-            let (Some(item), Some(args)) = (weak.upgrade().filter(|item| item.is_active()), args)
+-            else {
+-                return Ok(());
+-            };
+-            let mut text = PWSTR::null();
+-            // SAFETY: WebView2 calls on the event's live object; a message
+-            // that is not a string comes as JSON.
+-            let data = unsafe {
+-                match args.TryGetWebMessageAsString(&mut text) {
+-                    Ok(()) => take_pwstr(text),
+-                    Err(_) => {
+-                        let mut json = PWSTR::null();
+-                        args.WebMessageAsJson(&mut json)
+-                            .map(|()| take_pwstr(json))
+-                            .unwrap_or_default()
+-                    }
+-                }
+-            };
+-            item.on_web_message(data);
+-            Ok(())
+-        }));
+-        let weak = Rc::downgrade(self);
+         let permission = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+             let Some(args) = args else { return Ok(()) };
+             let Some(item) = weak.upgrade().filter(|item| item.is_active()) else {
+@@ -1838,7 +1795,6 @@ impl WebItem {
+             let _ = webview.add_NewWindowRequested(&popup, &mut token);
+             let _ = webview.add_NavigationStarting(&starting, &mut token);
+             let _ = webview.add_NavigationCompleted(&completed, &mut token);
+-            let _ = webview.add_WebMessageReceived(&message, &mut token);
+             let _ = webview.add_ProcessFailed(&failed, &mut token);
+         }
+     }
