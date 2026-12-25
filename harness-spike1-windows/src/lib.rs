@@ -547,13 +547,11 @@ pub fn App() -> impl IntoElement {
 
         view()
             .flex_1()
-            .flex_column()
             .bg(rgb(0x111827))
             .child(
                 view()
                     .px(px(10.0))
                     .py(px(6.0))
-                    .flex_column()
                     .gap_1()
                     .child(header)
                     .child(status_line),
