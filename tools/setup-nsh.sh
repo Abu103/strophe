@@ -44,8 +44,11 @@ mv "$SRC" "$VENDOR_DIR"
 
 git -C "$VENDOR_DIR" init -q
 for patch in "${PATCHES[@]}"; do
+  # Git on Windows checks patches out with CRLF; the extracted source is LF.
+  clean="$WORK/$(basename "$patch")"
+  tr -d '\r' < "$patch" > "$clean"
   echo "Applying $(basename "$patch")"
-  git -C "$VENDOR_DIR" apply --whitespace=nowarn "$patch"
+  git -C "$VENDOR_DIR" apply --whitespace=nowarn "$clean"
 done
 rm -rf "$VENDOR_DIR/.git"
 
