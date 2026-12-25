@@ -535,10 +535,12 @@ pub fn App() -> impl IntoElement {
         let profile_b_value = profile_b.clone();
         let profile_default_value = profile_default.clone();
 
+        let run_label_inner = run_label.clone();
+        let phase_label_inner = phase_label.to_owned();
         let header = text(move || {
             format!(
                 "Strophe Spike 1 | run {} | phase {} | Default runs in its own named profile",
-                run_label, phase_label
+                run_label_inner, phase_label_inner
             )
         })
         .text_color(rgb(0xffffff));
