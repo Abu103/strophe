@@ -321,12 +321,16 @@ jobs:
           export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/harness-spike3/target"
           free -h || true
           df -h "$HOME" || true
-          # Fat LTO linking needs headroom on the hosted runner; the swap file
-          # is removed before the emulator starts.
-          sudo fallocate -l 5G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=5120 status=none
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile >/dev/null
-          sudo swapon /swapfile
+          # Fat LTO linking needs headroom on the hosted runner; the runner
+          # already has a system swap file, so add a separate temporary one and
+          # remove it before the emulator starts.
+          SWAPFILE="/spike3-swapfile"
+          if ! swapon --show=NAME --noheadings | grep -q "^$SWAPFILE$"; then
+            sudo fallocate -l 2G "$SWAPFILE" || sudo dd if=/dev/zero of="$SWAPFILE" bs=1M count=2048 status=none
+            sudo chmod 600 "$SWAPFILE"
+            sudo mkswap "$SWAPFILE" >/dev/null
+            sudo swapon "$SWAPFILE"
+          fi
           free -h || true
           nsh package harness-spike3/app --target android --abi x86_64 --name Spike3Harness --out results/spike3/apk-harness
           nsh package harness-spike3/rust-twin --target android --abi x86_64 --name Spike3RustTwin --out results/spike3/apk-rust-twin
@@ -357,8 +361,8 @@ jobs:
         if: always()
         run: |
           set -uo pipefail
-          sudo swapoff /swapfile 2>/dev/null || true
-          sudo rm -f /swapfile || true
+          sudo swapoff /spike3-swapfile 2>/dev/null || true
+          sudo rm -f /spike3-swapfile || true
           rm -rf "$GITHUB_WORKSPACE/harness-spike3/target" "$HOME/.cargo" "$HOME/.gradle" "$HOME/.cache" "$HOME/.npm"
           rm -rf "$HOME/android-sdk/.temp" "$HOME/android-sdk/.downloadIntermediates" || true
           free -h || true
@@ -485,9 +489,7 @@ jobs:
           test -d "$ANDROID_AVD_HOME/spike3-api36.avd"
           test -f "$ANDROID_AVD_HOME/spike3-api36.ini"
           # The emulator preflight requires 6 GiB * 1.2 free at the AVD
-          # directory; release build, swap and SDK pieces no longer needed go first.
-          sudo swapoff /swapfile 2>/dev/null || true
-          sudo rm -f /swapfile || true
+          # directory; release build and SDK pieces no longer needed go first.
           rm -rf "$GITHUB_WORKSPACE/harness-spike3/target" "$HOME/.cargo" "$HOME/.gradle" "$HOME/.cache" "$HOME/.npm"
           rm -rf "$ANDROID_HOME/platforms/android-35" "$ANDROID_HOME/build-tools/35.0.0" \
             "$ANDROID_HOME/ndk" "$ANDROID_HOME/cmdline-tools" \

@@ -118,6 +118,7 @@ impl Runtime {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Ui {
     query: Signal<String>,
     filtered: Signal<Vec<usize>>,
@@ -179,21 +180,14 @@ pub fn Spike3App() -> impl IntoElement {
         status: ui.status,
     };
     let beta_tick = beta_url.clone();
-    let _ = set_interval(Duration::from_millis(16), move || {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            tick(
-                &runtime_tick,
-                &tick_ui,
-                rail_ref,
-                sheet_ref,
-                palette_ref,
-                &beta_tick,
-            );
-        }));
-        if let Err(payload) = result {
-            evidence::log_text("SPIKE3_TICK_PANIC", &panic_message(payload));
-        }
-    });
+    schedule_tick(
+        runtime_tick,
+        tick_ui,
+        rail_ref,
+        sheet_ref,
+        palette_ref,
+        beta_tick,
+    );
 
     let ui_view = Ui {
         query: ui.query,
@@ -374,6 +368,7 @@ pub fn Spike3App() -> impl IntoElement {
                     )
                     .child(
                         web_view(move || ui.clue_src.get())
+                            .profile_name("spike3-clue")
                             .h(px(130.0))
                             .bg(move || theme().muted)
                             .on_navigation_state_change(move |nav: &WebNavigation| {
@@ -452,6 +447,32 @@ pub fn Spike3App() -> impl IntoElement {
     nsh_core::element::desktop::window()
         .id("main")
         .content(content)
+}
+
+fn schedule_tick(
+    runtime: Rc<RefCell<Runtime>>,
+    ui: Ui,
+    rail_ref: ElementRef,
+    sheet_ref: ElementRef,
+    palette_ref: ElementRef,
+    beta_url: String,
+) {
+    let _ = request_animation_frame(move |_| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tick(
+                &runtime,
+                &ui,
+                rail_ref,
+                sheet_ref,
+                palette_ref,
+                &beta_url,
+            );
+        }));
+        if let Err(payload) = result {
+            evidence::log_text("SPIKE3_TICK_PANIC", &panic_message(payload));
+        }
+        schedule_tick(runtime, ui, rail_ref, sheet_ref, palette_ref, beta_url);
+    });
 }
 
 fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
@@ -606,7 +627,7 @@ fn tick(
         let index = st.sheet_index as u32;
         sheet_ref.scroll_to_index(index, percentage(0.5), px(0.0), false);
     }
-    if elapsed >= 10600 && st.mark(3) {
+    if elapsed >= 10600 && st.mark(4) {
         evidence::log_json(
             "SPIKE3_PHASE",
             &json!({"phase": "palette", "elapsed_ms": elapsed, "profiles": PROFILE_COUNT}),
@@ -629,7 +650,7 @@ fn tick(
             ui.palette_count.set(count);
         }
     }
-    if elapsed >= 15600 && st.mark(4) {
+    if elapsed >= 15600 && st.mark(8) {
         evidence::log_json(
             "SPIKE3_PHASE",
             &json!({"phase": "end", "elapsed_ms": elapsed, "profiles": PROFILE_COUNT}),
