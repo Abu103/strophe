@@ -58,7 +58,8 @@ class MainActivity : Activity() {
         val label: String,
         val profileName: String?,
         val webView: WebView,
-        val readBack: String
+        val readBack: String,
+        val cookieManager: CookieManager
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -186,7 +187,7 @@ class MainActivity : Activity() {
                 throw IllegalStateException("slot $label profile bind failed closed: ${result.error}")
             }
             val view = result.webView!!
-            val readBack = ProfileBinding.readBackProfileName(view)
+            val readBack = onMain { ProfileBinding.readBackProfileName(view) }
                 ?: throw IllegalStateException("slot $label profile read-back returned null")
             if (readBack != profileName) {
                 onMain { view.destroy() }
@@ -194,19 +195,20 @@ class MainActivity : Activity() {
                     "slot $label profile read-back mismatch expected=$profileName actual=$readBack"
                 )
             }
-            val slot = Slot(label, profileName, view, readBack)
-            onMain {
+            val cookieManager = onMain {
                 configureView(view, label)
                 slotColumn?.addView(
                     view,
                     LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
                 )
+                ProfileBinding.cookieManager(view)
             }
+            val slot = Slot(label, profileName, view, readBack, cookieManager)
             slots[label] = slot
             return slot
         }
         val view = onMain { WebView(this) }
-        val readBack = ProfileBinding.readBackProfileName(view)
+        val readBack = onMain { ProfileBinding.readBackProfileName(view) }
             ?: throw IllegalStateException("slot Default profile read-back returned null")
         if (readBack != ProfileBinding.DEFAULT_PROFILE_NAME) {
             onMain { view.destroy() }
@@ -214,14 +216,15 @@ class MainActivity : Activity() {
                 "slot Default is not the engine Default profile: actual=$readBack"
             )
         }
-        val slot = Slot(label, null, view, readBack)
-        onMain {
+        val cookieManager = onMain {
             configureView(view, label)
             slotColumn?.addView(
                 view,
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             )
+            ProfileBinding.cookieManager(view)
         }
+        val slot = Slot(label, null, view, readBack, cookieManager)
         slots[label] = slot
         return slot
     }
@@ -234,10 +237,6 @@ class MainActivity : Activity() {
         settings.setSupportMultipleWindows(true)
         settings.javaScriptCanOpenWindowsAutomatically = true
         settings.mediaPlaybackRequiresUserGesture = false
-        try {
-            ProfileBinding.cookieManager(view).setAcceptCookie(true)
-        } catch (_: Throwable) {
-        }
         view.webViewClient = object : WebViewClient() {
             override fun onReceivedError(
                 view: WebView?,
@@ -348,8 +347,7 @@ class MainActivity : Activity() {
     }
 
     private fun fetchDownload(slot: Slot, url: String): Int {
-        val cookieManager = ProfileBinding.cookieManager(slot.webView)
-        val cookie = cookieManager.getCookie(url) ?: ""
+        val cookie = slot.cookieManager.getCookie(url) ?: ""
         val connection = URL(url).openConnection() as HttpURLConnection
         try {
             connection.instanceFollowRedirects = false
@@ -478,7 +476,7 @@ class MainActivity : Activity() {
 
     private fun cookieHeader(slot: Slot): String {
         return try {
-            ProfileBinding.cookieManager(slot.webView).getCookie("$origin/") ?: ""
+            slot.cookieManager.getCookie("$origin/") ?: ""
         } catch (t: Throwable) {
             throw IllegalStateException("cookie manager read failed in slot ${slot.label}: ${ProfileBinding.messageOf(t)}")
         }
@@ -492,7 +490,7 @@ class MainActivity : Activity() {
 
     private fun engineInfo(withSlots: Boolean): JSONObject {
         val info = JSONObject()
-        val names = ProfileBinding.profileNames()
+        val names = onMain { ProfileBinding.profileNames() }
         info.put("multi_profile_supported", ProfileBinding.isMultiProfileSupported())
         val multiProcess = try {
             WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROCESS) &&
@@ -515,7 +513,7 @@ class MainActivity : Activity() {
             var allMatch = true
             for (label in SLOT_LABELS) {
                 val slot = slots[label] ?: throw IllegalStateException("slot $label missing")
-                val actual = ProfileBinding.readBackProfileName(slot.webView)
+                val actual = onMain { ProfileBinding.readBackProfileName(slot.webView) }
                 val expected = expectedProfileName(label)
                 val match = actual == expected
                 if (!match) allMatch = false
@@ -783,7 +781,7 @@ class MainActivity : Activity() {
         val validResult = onMain { ProfileBinding.createBoundWebView(this, validName) }
         var validReadBack: String? = null
         if (validResult.ok && validResult.webView != null) {
-            validReadBack = ProfileBinding.readBackProfileName(validResult.webView)
+            validReadBack = onMain { ProfileBinding.readBackProfileName(validResult.webView) }
             onMain {
                 try {
                     validResult.webView!!.stopLoading()
@@ -793,7 +791,7 @@ class MainActivity : Activity() {
             }
         }
         checks.put("valid_binding_readback_ok", validResult.ok && validReadBack == validName)
-        checks.put("profile_store_lists_valid", ProfileBinding.profileNames().contains(validName))
+        checks.put("profile_store_lists_valid", onMain { ProfileBinding.profileNames().contains(validName) })
         val engine = engineInfo(withSlots = false)
         val ok = listOf(
             "default_name_rejected", "default_name_has_no_view", "empty_name_rejected",
