@@ -915,7 +915,24 @@ class MainActivity : Activity() {
             } catch (_: Throwable) {
             }
         }
-        Thread.sleep(1000)
+        // Leave the probe pages and let the engine commit Cache Storage and
+        // the profile stores before CI kills the process.
+        onMain {
+            for (slot in listOf(slotA, slotB, slotDefault)) {
+                try {
+                    slot.webView.loadUrl("about:blank")
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        Thread.sleep(2500)
+        for (slot in listOf(slotA, slotB, slotDefault)) {
+            try {
+                slot.cookieManager.flush()
+            } catch (_: Throwable) {
+            }
+        }
+        Thread.sleep(500)
         val results = getResults()
         val reports = getReports()
         val isolation = isolationSummary(results)

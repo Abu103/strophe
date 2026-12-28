@@ -346,6 +346,7 @@ jobs:
           echo "::group::first phase"
           adb shell am start -W -n org.strophe.spike2/.MainActivity --es phase first --es run "$run" --es origin "http://localhost:8750"
           wait_pull verdict-first.json results/spike2/phase1.json 300 || true
+          sleep 2
           echo "first phase complete; killing process"
           adb shell am force-stop org.strophe.spike2 || true
           sleep 2
