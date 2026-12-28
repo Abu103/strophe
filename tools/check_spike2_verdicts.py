@@ -41,6 +41,8 @@ def engine_ok(engine, errors, prefix):
         return
     if engine.get("multi_profile_supported") is not True:
         errors.append("%s multi_profile_supported is not true" % prefix)
+    if engine.get("multi_process_enabled") is not True:
+        errors.append("%s multi_process_enabled is not true" % prefix)
     if engine.get("profile_store_lists_both") is not True:
         errors.append("%s profile_store_lists_both is not true" % prefix)
     slots = engine.get("slots")

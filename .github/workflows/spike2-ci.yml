@@ -80,7 +80,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/android-sdk
-          key: android-sdk-api35-google_apis-x86_64-${{ runner.os }}-v2
+          key: android-sdk-api35-build35-api36-google_apis-x86_64-${{ runner.os }}-v3
 
       - name: Install Android SDK packages
         env:
@@ -223,9 +223,9 @@ jobs:
           fi
           EMULATOR="$(command -v emulator || true)"
           if [ -z "$EMULATOR" ]; then EMULATOR="$ANDROID_HOME/emulator/emulator"; fi
-          if [ "${SDK_CACHE_HIT:-false}" != "true" ]; then
+          if [ "${SDK_CACHE_HIT:-false}" != "true" ] || [ ! -x "$ANDROID_HOME/emulator/emulator" ] || [ ! -d "$ANDROID_HOME/system-images/android-36/google_apis/x86_64" ]; then
             ( yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses ) 2>&1 | tee "$SDKMANAGER_LOG" >/dev/null || true
-            "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64" 2>&1 | tee -a "$SDKMANAGER_LOG"
+            "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "emulator" "system-images;android-36;google_apis;x86_64" 2>&1 | tee -a "$SDKMANAGER_LOG"
           fi
           if [ -z "$EMULATOR" ] || [ ! -x "$EMULATOR" ]; then
             EMULATOR="$(command -v emulator || true)"
@@ -241,12 +241,12 @@ jobs:
           fi
           if [ -n "$DEVICE_ID" ]; then
             echo "Using AVD device preset: $DEVICE_ID"
-            "$AVDMANAGER" create avd --force -n spike2-api35 -k "system-images;android-35;google_apis;x86_64" --device "$DEVICE_ID" --path "$ANDROID_AVD_HOME/spike2-api35.avd" < /dev/null 2>&1 | tee "$AVDMANAGER_LOG"
+            "$AVDMANAGER" create avd --force -n spike2-api36 -k "system-images;android-36;google_apis;x86_64" --device "$DEVICE_ID" --path "$ANDROID_AVD_HOME/spike2-api36.avd" < /dev/null 2>&1 | tee "$AVDMANAGER_LOG"
           else
             echo "No pixel device preset found; creating AVD without --device"
-            "$AVDMANAGER" create avd --force -n spike2-api35 -k "system-images;android-35;google_apis;x86_64" --path "$ANDROID_AVD_HOME/spike2-api35.avd" < /dev/null 2>&1 | tee "$AVDMANAGER_LOG"
+            "$AVDMANAGER" create avd --force -n spike2-api36 -k "system-images;android-36;google_apis;x86_64" --path "$ANDROID_AVD_HOME/spike2-api36.avd" < /dev/null 2>&1 | tee "$AVDMANAGER_LOG"
           fi
-          AVD_CONFIG="$ANDROID_AVD_HOME/spike2-api35.avd/config.ini"
+          AVD_CONFIG="$ANDROID_AVD_HOME/spike2-api36.avd/config.ini"
           if grep -q '^disk\.dataPartition\.size=' "$AVD_CONFIG"; then
             sed -i -E 's/^disk\.dataPartition\.size=.*/disk.dataPartition.size=2048M/' "$AVD_CONFIG"
           else
@@ -256,9 +256,9 @@ jobs:
           if ! grep -q '^hw\.camera\.back=' "$AVD_CONFIG"; then echo 'hw.camera.back=virtualscene' >> "$AVD_CONFIG"; fi
           if ! grep -q '^hw\.audioInput=' "$AVD_CONFIG"; then echo 'hw.audioInput=yes' >> "$AVD_CONFIG"; fi
           grep -E '^(disk\.dataPartition\.size|hw\.camera\.back|hw\.audioInput)=' "$AVD_CONFIG"
-          test -d "$ANDROID_AVD_HOME/spike2-api35.avd"
-          test -f "$ANDROID_AVD_HOME/spike2-api35.ini"
-          nohup "$EMULATOR" -avd spike2-api35 -no-window -no-boot-anim -gpu swiftshader_indirect -no-snapshot -partition-size 2048 > "$EMULATOR_LOG" 2>&1 < /dev/null &
+          test -d "$ANDROID_AVD_HOME/spike2-api36.avd"
+          test -f "$ANDROID_AVD_HOME/spike2-api36.ini"
+          nohup "$EMULATOR" -avd spike2-api36 -no-window -no-boot-anim -gpu swiftshader_indirect -no-snapshot -partition-size 2048 > "$EMULATOR_LOG" 2>&1 < /dev/null &
           EMULATOR_PID=$!
           for i in $(seq 1 300); do
             if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then

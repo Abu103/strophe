@@ -21,6 +21,8 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.longbridge.nsh.ProfileBinding
 import org.json.JSONArray
 import org.json.JSONObject
@@ -492,6 +494,13 @@ class MainActivity : Activity() {
         val info = JSONObject()
         val names = ProfileBinding.profileNames()
         info.put("multi_profile_supported", ProfileBinding.isMultiProfileSupported())
+        val multiProcess = try {
+            WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROCESS) &&
+                WebViewCompat.isMultiProcessEnabled()
+        } catch (_: Throwable) {
+            false
+        }
+        info.put("multi_process_enabled", multiProcess)
         info.put("profile_store_names", JSONArray(names))
         info.put(
             "webview_version",
