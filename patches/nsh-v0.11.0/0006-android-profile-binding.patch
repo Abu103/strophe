@@ -16,10 +16,10 @@ index f20824e..72a74b9 100644
              }
 diff --git a/crates/nsh-platform-android/java/com/longbridge/nsh/ProfileBinding.java b/crates/nsh-platform-android/java/com/longbridge/nsh/ProfileBinding.java
 new file mode 100644
-index 0000000..b6a6b9a
+index 0000000..1e1e283
 --- /dev/null
 +++ b/crates/nsh-platform-android/java/com/longbridge/nsh/ProfileBinding.java
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,205 @@
 +package com.longbridge.nsh;
 +
 +import android.content.Context;
@@ -143,6 +143,15 @@ index 0000000..b6a6b9a
 +            return Result.failure(profileName, null, "web view is null");
 +        }
 +        try {
++            Profile stored = ProfileStore.getInstance().getOrCreateProfile(profileName);
++            if (stored == null) {
++                return Result.failure(profileName, null, "ProfileStore returned null");
++            }
++            String storedName = stored.getName();
++            if (!profileName.equals(storedName)) {
++                return Result.failure(profileName, storedName,
++                        "ProfileStore name mismatch: expected " + profileName + " got " + storedName);
++            }
 +            WebViewCompat.setProfile(view, profileName);
 +            Profile actual = WebViewCompat.getProfile(view);
 +            if (actual == null) {
