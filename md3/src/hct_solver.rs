@@ -187,15 +187,17 @@ fn bisect_to_limit(y: f64, target_hue: f64) -> [f64; 3] {
     let mut right = segment[1];
     for axis in 0..3 {
         if left[axis] != right[axis] {
-            let mut l_plane = -1i32;
-            let mut r_plane = 255i32;
-            if left[axis] < right[axis] {
-                l_plane = critical_plane_below(true_delinearized(left[axis]));
-                r_plane = critical_plane_above(true_delinearized(right[axis]));
+            let (mut l_plane, mut r_plane) = if left[axis] < right[axis] {
+                (
+                    critical_plane_below(true_delinearized(left[axis])),
+                    critical_plane_above(true_delinearized(right[axis])),
+                )
             } else {
-                l_plane = critical_plane_above(true_delinearized(left[axis]));
-                r_plane = critical_plane_below(true_delinearized(right[axis]));
-            }
+                (
+                    critical_plane_above(true_delinearized(left[axis])),
+                    critical_plane_below(true_delinearized(right[axis])),
+                )
+            };
             for _ in 0..8 {
                 if (r_plane - l_plane).abs() <= 1 {
                     break;

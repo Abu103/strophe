@@ -71,11 +71,11 @@ impl KeyColor {
     }
 
     fn create(&self) -> Hct {
-        let pivot_tone = 50.0;
-        let tone_step_size = 1.0;
-        let epsilon = 0.01;
-        let mut lower_tone = 0.0;
-        let mut upper_tone = 100.0;
+        let pivot_tone: f64 = 50.0;
+        let tone_step_size: f64 = 1.0;
+        let epsilon: f64 = 0.01;
+        let mut lower_tone: f64 = 0.0;
+        let mut upper_tone: f64 = 100.0;
         while lower_tone < upper_tone {
             let mid_tone = ((lower_tone + upper_tone) / 2.0).floor();
             let is_ascending =
