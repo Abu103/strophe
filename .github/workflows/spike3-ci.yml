@@ -508,6 +508,17 @@ jobs:
             echo 'disk.dataPartition.size=2048M' >> "$AVD_CONFIG"
           fi
           grep -E '^disk\.dataPartition\.size=' "$AVD_CONFIG"
+          # 720p logical size (360 x 640 dp at 320 dpi) keeps layout dimensions
+          # while reducing software rasterization cost on the hosted emulator.
+          for kv in "hw.lcd.width=720" "hw.lcd.height=1280" "hw.lcd.density=320"; do
+            key="${kv%%=*}"
+            if grep -q "^${key}=" "$AVD_CONFIG"; then
+              sed -i -E "s/^${key}=.*/${kv}/" "$AVD_CONFIG"
+            else
+              echo "$kv" >> "$AVD_CONFIG"
+            fi
+          done
+          grep -E '^(hw\.lcd\.width|hw\.lcd\.height|hw\.lcd\.density)=' "$AVD_CONFIG"
           test -d "$ANDROID_AVD_HOME/spike3-api36.avd"
           test -f "$ANDROID_AVD_HOME/spike3-api36.ini"
           # The emulator preflight requires 6 GiB * 1.2 free at the AVD

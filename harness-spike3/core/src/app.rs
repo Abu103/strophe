@@ -62,7 +62,10 @@ struct Runtime {
     initial_readback: Option<Value>,
     changed_readback: Option<Value>,
     initial_applied: bool,
+    initial_applied_at: Option<Instant>,
     changed_applied: bool,
+    changed_applied_at: Option<Instant>,
+    phase_origin: Option<Instant>,
     retheme_logged: bool,
     rail_index: usize,
     sheet_index: usize,
@@ -91,7 +94,10 @@ impl Runtime {
             initial_readback: None,
             changed_readback: None,
             initial_applied: false,
+            initial_applied_at: None,
             changed_applied: false,
+            changed_applied_at: None,
+            phase_origin: None,
             retheme_logged: false,
             rail_index: 0,
             sheet_index: 0,
@@ -521,6 +527,7 @@ fn tick(
             Ok(request) => {
                 st.initial_request = Some(request);
                 st.initial_applied = true;
+                st.initial_applied_at = Some(now);
                 ui.status.set("initial seed #6750A4 applied from Rust".to_owned());
                 evidence::log_json(
                     "SPIKE3_START",
@@ -545,19 +552,24 @@ fn tick(
         }
     }
 
-    // 2. Read back the initial tokens after the action has applied.
-    if st.initial_applied && st.initial_readback.is_none() && elapsed >= 900 {
+    // 2. Read back the initial tokens on a later frame, after the token
+    // action has been applied by the UI.
+    if let Some(at) = st.initial_applied_at
+        && st.initial_readback.is_none()
+        && now.duration_since(at) >= Duration::from_millis(250)
+    {
         let readback = runtime_theme::read_theme();
         evidence::log_json("SPIKE3_INITIAL_TOKENS", &readback);
         st.initial_readback = Some(readback);
     }
 
     // 3. Change the seed while the app runs.
-    if st.initial_readback.is_some() && !st.changed_applied && elapsed >= 1500 {
+    if st.initial_readback.is_some() && !st.changed_applied {
         match runtime_theme::apply_seed(runtime_theme::CHANGED_SEED) {
             Ok(request) => {
                 st.changed_request = Some(request);
                 st.changed_applied = true;
+                st.changed_applied_at = Some(now);
                 ui.status.set("seed changed to #006A6A while running".to_owned());
             }
             Err(err) => {
@@ -568,8 +580,12 @@ fn tick(
         }
     }
 
-    // 4. Read back the changed tokens and record the retheme evidence.
-    if st.changed_applied && st.changed_readback.is_none() && elapsed >= 2100 {
+    // 4. Read back the changed tokens on a later frame and record the retheme
+    // evidence.
+    if let Some(at) = st.changed_applied_at
+        && st.changed_readback.is_none()
+        && now.duration_since(at) >= Duration::from_millis(250)
+    {
         let readback = runtime_theme::read_theme();
         st.changed_readback = Some(readback.clone());
         let initial = st.initial_readback.clone().unwrap_or(Value::Null);
@@ -602,68 +618,71 @@ fn tick(
         ui.status.set("retheme verified without restart".to_owned());
         st.retheme_logged = true;
         st.changed_readback = Some(after);
+        st.phase_origin = Some(now);
     }
 
-    // Frame phases: rail, bottom sheet, command palette.
-    if elapsed >= 2600 && st.mark(1) {
-        evidence::log_json(
-            "SPIKE3_PHASE",
-            &json!({"phase": "rail", "elapsed_ms": elapsed, "profiles": PROFILE_COUNT}),
-        );
-    }
-    if elapsed >= 2600 && elapsed < 6600 {
-        st.rail_index = (st.rail_index + 37) % PROFILE_COUNT;
-        let index = st.rail_index as u32;
-        rail_ref.scroll_to_index(index, percentage(0.5), px(0.0), false);
-    }
-    if elapsed >= 6600 && st.mark(2) {
-        evidence::log_json(
-            "SPIKE3_PHASE",
-            &json!({"phase": "sheet", "elapsed_ms": elapsed, "profiles": PROFILE_COUNT}),
-        );
-        ui.sheet_open.set(true);
-        ui.status.set("frame harness: bottom sheet".to_owned());
-    }
-    if elapsed >= 6800 && elapsed < 10600 {
-        st.sheet_index = (st.sheet_index + 41) % PROFILE_COUNT;
-        let index = st.sheet_index as u32;
-        sheet_ref.scroll_to_index(index, percentage(0.5), px(0.0), false);
-    }
-    if elapsed >= 10600 && st.mark(4) {
-        evidence::log_json(
-            "SPIKE3_PHASE",
-            &json!({"phase": "palette", "elapsed_ms": elapsed, "profiles": PROFILE_COUNT}),
-        );
-        ui.sheet_open.set(false);
-        ui.status.set("frame harness: command palette".to_owned());
-    }
-    if elapsed >= 10600 && elapsed < 15600 {
-        st.palette_index = (st.palette_index + 43) % PROFILE_COUNT;
-        let index = st.palette_index as u32;
-        palette_ref.scroll_to_index(index, percentage(0.5), px(0.0), false);
-        if now.duration_since(st.last_query_at) >= Duration::from_millis(90) {
-            st.last_query_at = now;
-            let query = QUERIES[st.query_index % QUERIES.len()];
-            st.query_index += 1;
-            let indices = filter_indices(query);
-            let count = indices.len();
-            ui.query.set(query.to_owned());
-            ui.filtered.set(indices);
-            ui.palette_count.set(count);
+    // Frame phases: rail, bottom sheet, command palette. They start only
+    // after the retheme readback, so slow first frames cannot merge them.
+    if let Some(origin) = st.phase_origin {
+        let phase_ms = now.duration_since(origin).as_millis() as u64;
+        if phase_ms >= 200 && st.mark(1) {
+            evidence::log_json(
+                "SPIKE3_PHASE",
+                &json!({"phase": "rail", "elapsed_ms": elapsed, "profiles": PROFILE_COUNT}),
+            );
         }
-    }
-    if elapsed >= 15600 && st.mark(8) {
-        evidence::log_json(
-            "SPIKE3_PHASE",
-            &json!({"phase": "end", "elapsed_ms": elapsed, "profiles": PROFILE_COUNT}),
-        );
-        evidence::log_json(
-            "SPIKE3_PHASE",
-            &json!({"phase": "clue", "elapsed_ms": elapsed}),
-        );
-        ui.status.set("clue card: switching page to beta".to_owned());
-        st.beta_switched_at = Some(now);
-        ui.clue_src.set(beta_url.to_owned());
+        if phase_ms >= 200 && phase_ms < 4200 {
+            st.rail_index = (st.rail_index + 1) % PROFILE_COUNT;
+            rail_ref.scroll_to_index(st.rail_index as u32, percentage(0.5), px(0.0), false);
+        }
+        if phase_ms >= 4200 && st.mark(2) {
+            evidence::log_json(
+                "SPIKE3_PHASE",
+                &json!({"phase": "sheet", "elapsed_ms": elapsed, "profiles": PROFILE_COUNT}),
+            );
+            ui.sheet_open.set(true);
+            ui.status.set("frame harness: bottom sheet".to_owned());
+        }
+        if phase_ms >= 4400 && phase_ms < 8400 {
+            st.sheet_index = (st.sheet_index + 1) % PROFILE_COUNT;
+            sheet_ref.scroll_to_index(st.sheet_index as u32, percentage(0.5), px(0.0), false);
+        }
+        if phase_ms >= 8400 && st.mark(4) {
+            evidence::log_json(
+                "SPIKE3_PHASE",
+                &json!({"phase": "palette", "elapsed_ms": elapsed, "profiles": PROFILE_COUNT}),
+            );
+            ui.sheet_open.set(false);
+            ui.status.set("frame harness: command palette".to_owned());
+            st.last_query_at = now;
+        }
+        if phase_ms >= 8400 && phase_ms < 13400 {
+            st.palette_index = (st.palette_index + 1) % PROFILE_COUNT;
+            palette_ref.scroll_to_index(st.palette_index as u32, percentage(0.5), px(0.0), false);
+            if now.duration_since(st.last_query_at) >= Duration::from_millis(800) {
+                st.last_query_at = now;
+                let query = QUERIES[st.query_index % QUERIES.len()];
+                st.query_index += 1;
+                let indices = filter_indices(query);
+                let count = indices.len();
+                ui.query.set(query.to_owned());
+                ui.filtered.set(indices);
+                ui.palette_count.set(count);
+            }
+        }
+        if phase_ms >= 13400 && st.mark(8) {
+            evidence::log_json(
+                "SPIKE3_PHASE",
+                &json!({"phase": "end", "elapsed_ms": elapsed, "profiles": PROFILE_COUNT}),
+            );
+            evidence::log_json(
+                "SPIKE3_PHASE",
+                &json!({"phase": "clue", "elapsed_ms": elapsed}),
+            );
+            ui.status.set("clue card: switching page to beta".to_owned());
+            st.beta_switched_at = Some(now);
+            ui.clue_src.set(beta_url.to_owned());
+        }
     }
 
     // Clue cards: wait for the engine's title/URL update for the beta page.
