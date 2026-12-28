@@ -373,10 +373,8 @@ pub fn Spike3App() -> impl IntoElement {
                             ),
                     )
                     .child({
-                        let clue_view = web_view(move || ui.clue_src.get());
-                        #[cfg(target_os = "windows")]
-                        let clue_view = clue_view.profile_name("spike3-clue");
-                        clue_view
+                        web_view(move || ui.clue_src.get())
+                            .profile_name("spike3-clue")
                             .h(px(130.0))
                             .bg(move || theme().muted)
                             .on_navigation_state_change(move |nav: &WebNavigation| {

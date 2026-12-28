@@ -47,3 +47,6 @@ Thumbs.db
 
 # Pinned NSH fork materialized by tools/setup-nsh (clone tag + patches).
 vendor/nsh/
+
+# Generated Java libraries for the Spike 4 packaged probe.
+harness-spike4/app/android/libs/

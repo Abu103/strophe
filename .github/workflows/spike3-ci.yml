@@ -14,11 +14,17 @@ on:
     paths:
       - 'md3/**'
       - 'harness-spike3/**'
+      - 'patches/**'
+      - 'tools/setup-nsh.sh'
+      - 'tools/build-android-runtime.sh'
       - '.github/workflows/spike3-ci.yml'
   pull_request:
     paths:
       - 'md3/**'
       - 'harness-spike3/**'
+      - 'patches/**'
+      - 'tools/setup-nsh.sh'
+      - 'tools/build-android-runtime.sh'
       - '.github/workflows/spike3-ci.yml'
   workflow_dispatch:
 
@@ -231,24 +237,6 @@ jobs:
         shell: bash
         run: bash tools/setup-nsh.sh
 
-      - name: Align Android encode with the prebuilt v0.11.0 Android runtime
-        shell: bash
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          from pathlib import Path
-          path = Path("vendor/nsh/crates/nsh-platform-android/src/encode.rs")
-          text = path.read_text(encoding="utf-8")
-          needle = (
-              "            // The Android profile name; read when the view is made, fail closed.\n"
-              "            e.opt_string(w.profile_name.as_deref());\n"
-          )
-          if needle not in text:
-              raise SystemExit("expected Android profileName encode line not found")
-          path.write_text(text.replace(needle, "", 1), encoding="utf-8")
-          PY
-          ! grep -q 'profile_name.as_deref' vendor/nsh/crates/nsh-platform-android/src/encode.rs
-
       - name: Cache prebuilt NSH v0.11.0 CLI and Android runtime
         id: cache-nsh
         uses: actions/cache@v6
@@ -315,6 +303,15 @@ jobs:
           test -d "$ANDROID_HOME/ndk/27.3.13750724"
           "$ANDROID_HOME/platform-tools/adb" version
 
+      - name: Build patched NSH v0.11.0 Android runtime from fork sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash tools/build-android-runtime.sh "$RUNNER_TEMP/spike3-nsh-runtime"
+          test -f "$RUNNER_TEMP/spike3-nsh-runtime/android/release/classes.dex"
+          grep -aq 'Lcom/longbridge/nsh/ProfileBinding;' \
+            "$RUNNER_TEMP/spike3-nsh-runtime/android/release/classes.dex"
+
       - name: Cache Cargo registry and target
         id: cache-cargo
         uses: actions/cache@v6
@@ -337,6 +334,7 @@ jobs:
           export ANDROID_HOME="${ANDROID_HOME:-$HOME/android-sdk}"
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
           export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/harness-spike3/target"
+          export NSH_RUNTIME="$RUNNER_TEMP/spike3-nsh-runtime"
           free -h || true
           df -h "$HOME" || true
           # Fat LTO linking needs headroom on the hosted runner; the runner
@@ -360,6 +358,9 @@ jobs:
             test -f "$apk"
             ls -lh "$apk"
           done
+          unzip -p results/spike3/apk-harness/Spike3Harness.apk classes.dex > "$RUNNER_TEMP/spike3-harness-classes.dex"
+          grep -aq 'Lcom/longbridge/nsh/ProfileBinding;' "$RUNNER_TEMP/spike3-harness-classes.dex"
+          rm -f "$RUNNER_TEMP/spike3-harness-classes.dex"
           df -h "$HOME" || true
 
       - name: Save Cargo cache even if earlier steps failed

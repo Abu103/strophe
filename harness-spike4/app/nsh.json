@@ -1,0 +1,18 @@
+{
+  "name": "Strophe Spike 4 Harness",
+  "id": "org.strophe.spike4",
+  "appearance": "system",
+  "theme": "theme.json",
+  "rust": "native",
+  "root": "Spike4App",
+  "android": {
+    "usesCleartextTraffic": true,
+    "allowBackup": false,
+    "minSdk": 29,
+    "targetSdk": 35,
+    "libraries": ["android/libs/spike4-probe.jar"],
+    "application": [
+      "<activity android:name=\"org.strophe.spike4.ProbeActivity\" android:exported=\"true\" />"
+    ]
+  }
+}
