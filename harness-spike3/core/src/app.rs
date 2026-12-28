@@ -70,6 +70,8 @@ struct Runtime {
     query_index: usize,
     last_query_at: Instant,
     markers: u32,
+    next_heartbeat_ms: u64,
+    fps_started: bool,
     beta_switched_at: Option<Instant>,
     clue_events: Rc<RefCell<Vec<Value>>>,
     clue_errors: Rc<RefCell<Vec<String>>>,
@@ -97,6 +99,8 @@ impl Runtime {
             query_index: 0,
             last_query_at: Instant::now(),
             markers: 0,
+            next_heartbeat_ms: 1000,
+            fps_started: false,
             beta_switched_at: None,
             clue_events,
             clue_errors,
@@ -156,9 +160,6 @@ pub fn Spike3App() -> impl IntoElement {
         status,
     };
 
-    let _ = set_fps_enabled(true);
-    set_fps_mode(FpsMode::Hidden);
-
     let runtime = Rc::new(RefCell::new(Runtime::new(
         Rc::clone(&clue_events),
         Rc::clone(&clue_errors),
@@ -179,14 +180,19 @@ pub fn Spike3App() -> impl IntoElement {
     };
     let beta_tick = beta_url.clone();
     let _ = set_interval(Duration::from_millis(16), move || {
-        tick(
-            &runtime_tick,
-            &tick_ui,
-            rail_ref,
-            sheet_ref,
-            palette_ref,
-            &beta_tick,
-        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tick(
+                &runtime_tick,
+                &tick_ui,
+                rail_ref,
+                sheet_ref,
+                palette_ref,
+                &beta_tick,
+            );
+        }));
+        if let Err(payload) = result {
+            evidence::log_text("SPIKE3_TICK_PANIC", &panic_message(payload));
+        }
     });
 
     let ui_view = Ui {
@@ -448,6 +454,16 @@ pub fn Spike3App() -> impl IntoElement {
         .content(content)
 }
 
+fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        (*text).to_owned()
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else {
+        "non-string panic payload".to_owned()
+    }
+}
+
 fn tick(
     runtime: &Rc<RefCell<Runtime>>,
     ui: &Ui,
@@ -462,6 +478,19 @@ fn tick(
         return;
     }
     let elapsed = now.duration_since(st.start).as_millis() as u64;
+    if !st.fps_started && elapsed >= 100 {
+        // Turn the monitor on after the first commit so the host view exists.
+        set_fps_enabled(true);
+        set_fps_mode(FpsMode::Hidden);
+        st.fps_started = true;
+    }
+    if elapsed >= st.next_heartbeat_ms {
+        evidence::log_json(
+            "SPIKE3_HEARTBEAT",
+            &json!({"elapsed_ms": elapsed, "process_id": st.process_id}),
+        );
+        st.next_heartbeat_ms = (elapsed / 1000 + 1) * 1000;
+    }
 
     // 1. Initial seed applied at runtime from the Rust generator.
     if !st.initial_applied && elapsed >= 250 {
@@ -553,7 +582,7 @@ fn tick(
     }
 
     // Frame phases: rail, bottom sheet, command palette.
-    if st.mark(1) && elapsed >= 2600 {
+    if elapsed >= 2600 && st.mark(1) {
         evidence::log_json(
             "SPIKE3_PHASE",
             &json!({"phase": "rail", "elapsed_ms": elapsed, "profiles": PROFILE_COUNT}),
@@ -564,7 +593,7 @@ fn tick(
         let index = st.rail_index as u32;
         rail_ref.scroll_to_index(index, percentage(0.5), px(0.0), false);
     }
-    if st.mark(2) && elapsed >= 6600 {
+    if elapsed >= 6600 && st.mark(2) {
         evidence::log_json(
             "SPIKE3_PHASE",
             &json!({"phase": "sheet", "elapsed_ms": elapsed, "profiles": PROFILE_COUNT}),
@@ -577,7 +606,7 @@ fn tick(
         let index = st.sheet_index as u32;
         sheet_ref.scroll_to_index(index, percentage(0.5), px(0.0), false);
     }
-    if st.mark(3) && elapsed >= 10600 {
+    if elapsed >= 10600 && st.mark(3) {
         evidence::log_json(
             "SPIKE3_PHASE",
             &json!({"phase": "palette", "elapsed_ms": elapsed, "profiles": PROFILE_COUNT}),
@@ -600,7 +629,7 @@ fn tick(
             ui.palette_count.set(count);
         }
     }
-    if st.mark(4) && elapsed >= 15600 {
+    if elapsed >= 15600 && st.mark(4) {
         evidence::log_json(
             "SPIKE3_PHASE",
             &json!({"phase": "end", "elapsed_ms": elapsed, "profiles": PROFILE_COUNT}),

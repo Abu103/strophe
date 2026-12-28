@@ -155,10 +155,10 @@ jobs:
           }
           Start-Sleep -Milliseconds 800
           if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
-          if (-not $done) { throw 'Windows functional harness did not write spike3-evidence.json' }
           $appLog = Join-Path $env:APPDATA 'org.strophe.spike3\logs\app.log'
+          if (Test-Path $appLog) { Copy-Item $appLog 'results/spike3/windows-harness/app.log' }
+          if (-not $done) { throw 'Windows functional harness did not write spike3-evidence.json' }
           if (-not (Test-Path $appLog)) { throw "app.log missing at $appLog" }
-          Copy-Item $appLog 'results/spike3/windows-harness/app.log'
           python harness-spike3/tools/parse_evidence.py results/spike3/windows-harness/app.log results/spike3/windows-functional.json
 
       - name: Measure Verdict A on Windows (Rust vs TSX twin)
@@ -526,15 +526,24 @@ jobs:
           adb shell am force-stop org.strophe.spike3 || true
           adb shell am start -W -n org.strophe.spike3/com.longbridge.nsh.AppActivity
           done_seen=0
+          exited_early=0
           for i in $(seq 1 120); do
             if adb logcat -d -s nsh:I | grep -q 'SPIKE3_DONE'; then done_seen=1; break; fi
+            if [ "$i" -gt 5 ] && [ -z "$(adb shell pidof org.strophe.spike3 2>/dev/null | tr -d '\r')" ]; then exited_early=1; break; fi
             sleep 1
           done
           adb logcat -d -s nsh:I > results/spike3/android-harness/logcat.txt || true
+          adb logcat -d > results/spike3/android-harness/full-logcat.txt || true
+          adb logcat -d -b crash > results/spike3/android-harness/crash-logcat.txt || true
           adb shell am force-stop org.strophe.spike3 || true
           if [ "$done_seen" != "1" ]; then
-            echo "::error::Android functional harness did not reach SPIKE3_DONE"
+            if [ "$exited_early" = "1" ]; then
+              echo "::error::Android harness app process exited before SPIKE3_DONE"
+            else
+              echo "::error::Android functional harness did not reach SPIKE3_DONE"
+            fi
             tail -n 100 results/spike3/android-harness/logcat.txt || true
+            tail -n 100 results/spike3/android-harness/crash-logcat.txt || true
             exit 1
           fi
           python harness-spike3/tools/parse_evidence.py results/spike3/android-harness/logcat.txt results/spike3/android-functional.json

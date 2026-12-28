@@ -85,7 +85,7 @@ def parse_log(path: pathlib.Path):
                     phase_lines.setdefault(name, [])
                 elif name in ("end", "clue"):
                     current_phase = "after"
-        elif any(tag in line for tag in ("SPIKE3_SERVER_ERROR", "SPIKE3_WEBVIEW_ERROR", "SPIKE3_INITIAL_THEME_ERROR", "SPIKE3_CHANGED_THEME_ERROR")):
+        elif any(tag in line for tag in ("SPIKE3_SERVER_ERROR", "SPIKE3_WEBVIEW_ERROR", "SPIKE3_INITIAL_THEME_ERROR", "SPIKE3_CHANGED_THEME_ERROR", "SPIKE3_TICK_PANIC")):
             events["errors"].append(line[-400:])
         elif "nsh::fps:" in line or "nsh::fps " in line:
             m = FPS.search(line)
