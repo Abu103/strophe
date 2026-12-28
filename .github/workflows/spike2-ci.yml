@@ -301,16 +301,6 @@ jobs:
           adb reverse tcp:8751 tcp:8751
           adb reverse --list
 
-      - name: Configure WebView fake media device for the localhost permission probe
-        run: |
-          set -euo pipefail
-          # Same idea as the Windows STROPHE_WEBVIEW_EXTRA_ARGS fake media flag:
-          # the probe page only talks to localhost; the WebChromeClient still
-          # decides each permission request per view.
-          adb shell 'echo "--use-fake-device-for-media-stream" > /data/local/tmp/webview-command-line'
-          adb shell chmod 644 /data/local/tmp/webview-command-line
-          adb shell cat /data/local/tmp/webview-command-line
-
       - name: Run Spike 2 fail-closed, isolation and restore phases
         run: |
           set -uo pipefail
