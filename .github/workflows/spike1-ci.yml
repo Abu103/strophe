@@ -7,11 +7,29 @@ name: spike1-ci
 on:
   push:
     branches: [main]
+    paths:
+      - 'harness-spike1-windows/**'
+      - 'patches/**'
+      - 'probe-server/**'
+      - 'tools/**'
+      - 'docs/spike1-runbook.md'
+      - '.github/workflows/spike1-ci.yml'
   pull_request:
+    paths:
+      - 'harness-spike1-windows/**'
+      - 'patches/**'
+      - 'probe-server/**'
+      - 'tools/**'
+      - 'docs/spike1-runbook.md'
+      - '.github/workflows/spike1-ci.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: spike1-ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   windows-spike1:
@@ -19,10 +37,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
@@ -30,8 +48,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rustup toolchain install stable --profile minimal || true
-          rustc --version
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          version="$(rustc --version)"
+          echo "$version"
+          echo "$version" | grep -q '1\.101\.0'
           cargo --version
 
       - name: Record WebView2 Runtime version
@@ -59,14 +80,15 @@ jobs:
 
       - name: Cache Cargo registry and target
         id: cache-cargo
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             harness-spike1-windows/target
-          key: spike1-cargo-${{ runner.os }}-${{ hashFiles('harness-spike1-windows/Cargo.toml', 'harness-spike1-windows/Cargo.lock', 'patches/nsh-v0.11.0/*.patch') }}
+          key: spike1-cargo-${{ runner.os }}-rust-1.101.0-${{ hashFiles('harness-spike1-windows/Cargo.toml', 'harness-spike1-windows/Cargo.lock', 'patches/nsh-v0.11.0/*.patch') }}
           restore-keys: |
+            spike1-cargo-${{ runner.os }}-rust-1.101.0-
             spike1-cargo-${{ runner.os }}-
 
       - name: Materialize patched NSH v0.11.0
@@ -85,13 +107,13 @@ jobs:
       # away the expensive NSH compile.
       - name: Save Cargo cache even if later steps fail
         if: always() && steps.cache-cargo.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             harness-spike1-windows/target
-          key: spike1-cargo-${{ runner.os }}-${{ hashFiles('harness-spike1-windows/Cargo.toml', 'harness-spike1-windows/Cargo.lock', 'patches/nsh-v0.11.0/*.patch') }}
+          key: spike1-cargo-${{ runner.os }}-rust-1.101.0-${{ hashFiles('harness-spike1-windows/Cargo.toml', 'harness-spike1-windows/Cargo.lock', 'patches/nsh-v0.11.0/*.patch') }}
 
       - name: Run Spike 1 phases against the probe server
         shell: pwsh
@@ -159,7 +181,7 @@ jobs:
 
       - name: Upload Spike 1 reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: spike1-windows-report
           path: results/spike1/
