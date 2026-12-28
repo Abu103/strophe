@@ -1,0 +1,13 @@
+{
+  "name": "Spike3 Rust Shell",
+  "id": "org.strophe.spike3.rusttwin",
+  "appearance": "system",
+  "theme": "theme.json",
+  "rust": "native",
+  "root": "RustTwin",
+  "android": {
+    "allowBackup": false,
+    "minSdk": 29,
+    "targetSdk": 35
+  }
+}

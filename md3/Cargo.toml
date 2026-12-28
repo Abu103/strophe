@@ -1,0 +1,13 @@
+[package]
+name = "strophe-md3"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+
+[lib]
+name = "md3"
+path = "src/lib.rs"
+
+[dependencies]
+serde_json = "1"

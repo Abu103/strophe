@@ -1,0 +1,524 @@
+name: spike3-ci
+
+# Spike 3 MD3 and runtime tokens. Runs the pure Rust MD3 token port tests on
+# Windows and Android (Linux), builds the Rust harness and the Rust/TSX twin
+# apps with the pinned NSH v0.11.0 fork, runs the runtime retheme, frame-time
+# and clue-card harness on Windows and the Android emulator, measures
+# Verdict A cold start and idle memory for both shells, and fails closed on
+# any missing or failed verdict. No real sites, accounts, secrets or local
+# config are read.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'md3/**'
+      - 'harness-spike3/**'
+      - '.github/workflows/spike3-ci.yml'
+  pull_request:
+    paths:
+      - 'md3/**'
+      - 'harness-spike3/**'
+      - '.github/workflows/spike3-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spike3-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-spike3:
+    name: Windows Spike 3 MD3, harness and Verdict A
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Rust setup (pinned 1.101.0)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          version="$(rustc --version)"
+          echo "$version"
+          echo "$version" | grep -q '1\.101\.0'
+          cargo --version
+
+      - name: MD3 token port tests (Windows)
+        shell: bash
+        run: cargo test --manifest-path md3/Cargo.toml
+
+      - name: Materialize patched NSH v0.11.0
+        shell: bash
+        run: bash tools/setup-nsh.sh
+
+      - name: Cache prebuilt NSH v0.11.0 CLI
+        id: cache-nsh
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/nsh-cli
+          key: spike3-nsh-cli-v0.11.0-windows-x86_64
+
+      - name: Fetch pinned NSH CLI v0.11.0
+        shell: pwsh
+        env:
+          NSH_CACHE_HIT: ${{ steps.cache-nsh.outputs.cache-hit }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cache = Join-Path $env:RUNNER_TEMP 'nsh-cli'
+          New-Item -ItemType Directory -Force -Path $cache | Out-Null
+          $nsh = Get-ChildItem -Path $cache -Recurse -Filter 'nsh.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $nsh) {
+            $zip = Join-Path $env:RUNNER_TEMP 'nsh-windows-x86_64.zip'
+            $url = 'https://github.com/longbridge/nsh/releases/download/v0.11.0/nsh-windows-x86_64.zip'
+            $expected = '3872f4cb9644823488c3324f5f98fb683cda577813d0f3163d3d110a228822f6'
+            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
+            $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+            if ($hash -ne $expected) { throw "NSH CLI zip sha256 mismatch: $hash" }
+            Expand-Archive -Path $zip -DestinationPath $cache -Force
+            $nsh = Get-ChildItem -Path $cache -Recurse -Filter 'nsh.exe' | Select-Object -First 1
+          }
+          if (-not $nsh) { throw 'nsh.exe not found in the pinned distribution' }
+          $version = & $nsh.FullName --version
+          Write-Output "NSH CLI: $version"
+          if ($version -notmatch '0\.11\.0') { throw "unexpected NSH CLI version: $version" }
+          $nsh.Directory.FullName | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding ascii
+          if ($env:NSH_CACHE_HIT -ne 'true') {
+            & $nsh.FullName component add windows-linker
+          }
+
+      - name: Save prebuilt NSH CLI cache even if later steps fail
+        if: always() && steps.cache-nsh.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/nsh-cli
+          key: spike3-nsh-cli-v0.11.0-windows-x86_64
+
+      - name: Cache Cargo registry and target
+        id: cache-cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            harness-spike3/target
+          key: spike3-cargo-${{ runner.os }}-rust-1.101.0-${{ hashFiles('md3/Cargo.toml', 'harness-spike3/**/Cargo.toml', 'patches/nsh-v0.11.0/*.patch') }}
+          restore-keys: |
+            spike3-cargo-${{ runner.os }}-rust-1.101.0-
+
+      - name: Build Spike 3 full harness, Rust twin and TSX twin (Windows release)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CARGO_TARGET_DIR = Join-Path $env:GITHUB_WORKSPACE 'harness-spike3\target'
+          $nsh = (Get-Command nsh).Source
+          & $nsh package harness-spike3/app --target windows --name Spike3Harness --out results/spike3/out-harness
+          & $nsh package harness-spike3/rust-twin --target windows --name Spike3RustTwin --out results/spike3/out-rust-twin
+          & $nsh package harness-spike3/tsx-twin --target windows --name Spike3TsxTwin --out results/spike3/out-tsx-twin
+          foreach ($p in @(
+            'results/spike3/out-harness/Spike3Harness/Spike3Harness.exe',
+            'results/spike3/out-rust-twin/Spike3RustTwin/Spike3RustTwin.exe',
+            'results/spike3/out-tsx-twin/Spike3TsxTwin/Spike3TsxTwin.exe'
+          )) {
+            if (-not (Test-Path $p)) { throw "missing packaged exe: $p" }
+            Get-Item $p | Select-Object FullName, Length
+          }
+
+      - name: Run Windows functional harness (retheme, frame phases, clue cards)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path results/spike3/windows-harness | Out-Null
+          $logDir = Join-Path $env:APPDATA 'org.strophe.spike3'
+          if (Test-Path $logDir) { Remove-Item -Recurse -Force $logDir }
+          if (Test-Path 'results/spike3/windows-harness') { Remove-Item -Recurse -Force 'results/spike3/windows-harness' }
+          New-Item -ItemType Directory -Force -Path results/spike3/windows-harness | Out-Null
+          $env:SPIKE3_OUT = (Join-Path (Get-Location) 'results/spike3/windows-harness')
+          $env:RUST_LOG = 'warn,nsh::fps=info,spike3=info'
+          $exe = (Resolve-Path 'results/spike3/out-harness/Spike3Harness/Spike3Harness.exe').Path
+          $proc = Start-Process -FilePath $exe -WorkingDirectory (Get-Location).Path -PassThru -WindowStyle Hidden
+          $done = $false
+          for ($i = 0; $i -lt 180; $i++) {
+            if (Test-Path 'results/spike3/windows-harness/spike3-evidence.json') { $done = $true; break }
+            if ($proc.HasExited) { break }
+            Start-Sleep -Milliseconds 500
+          }
+          Start-Sleep -Milliseconds 800
+          if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+          if (-not $done) { throw 'Windows functional harness did not write spike3-evidence.json' }
+          $appLog = Join-Path $env:APPDATA 'org.strophe.spike3\logs\app.log'
+          if (-not (Test-Path $appLog)) { throw "app.log missing at $appLog" }
+          Copy-Item $appLog 'results/spike3/windows-harness/app.log'
+          python harness-spike3/tools/parse_evidence.py results/spike3/windows-harness/app.log results/spike3/windows-functional.json
+
+      - name: Measure Verdict A on Windows (Rust vs TSX twin)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($id in @('org.strophe.spike3.rusttwin', 'org.strophe.spike3.tsxtwin')) {
+            $dir = Join-Path $env:APPDATA $id
+            if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          }
+          python harness-spike3/tools/measure_windows.py `
+            --rust-exe 'results/spike3/out-rust-twin/Spike3RustTwin/Spike3RustTwin.exe' `
+            --tsx-exe 'results/spike3/out-tsx-twin/Spike3TsxTwin/Spike3TsxTwin.exe' `
+            --out 'results/spike3/windows-verdict-a.json'
+
+      - name: Save Cargo cache even if earlier steps failed
+        if: always() && steps.cache-cargo.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            harness-spike3/target
+          key: spike3-cargo-${{ runner.os }}-rust-1.101.0-${{ hashFiles('md3/Cargo.toml', 'harness-spike3/**/Cargo.toml', 'patches/nsh-v0.11.0/*.patch') }}
+
+      - name: Upload Spike 3 Windows reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: spike3-windows-report
+          path: results/spike3/
+          if-no-files-found: warn
+
+  android-spike3:
+    name: Android Spike 3 MD3, emulator harness and Verdict A
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Rust setup (pinned 1.101.0 with Android target)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          rustup target add x86_64-linux-android --toolchain 1.101.0
+          version="$(rustc --version)"
+          echo "$version"
+          echo "$version" | grep -q '1\.101\.0'
+          cargo --version
+
+      - name: MD3 token port tests (Android CI / Linux)
+        shell: bash
+        run: cargo test --manifest-path md3/Cargo.toml
+
+      - name: Materialize patched NSH v0.11.0
+        shell: bash
+        run: bash tools/setup-nsh.sh
+
+      - name: Cache prebuilt NSH v0.11.0 CLI and Android runtime
+        id: cache-nsh
+        uses: actions/cache@v6
+        with:
+          path: ~/.strophe-nsh
+          key: spike3-nsh-cli-v0.11.0-linux-x86_64-android
+
+      - name: Fetch pinned NSH CLI v0.11.0 (Linux)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cache="$HOME/.strophe-nsh"
+          mkdir -p "$cache"
+          nsh="$(find "$cache" -maxdepth 4 -type f -name nsh | head -n 1 || true)"
+          if [ -z "$nsh" ] || [ ! -x "$nsh" ]; then
+            url=https://github.com/longbridge/nsh/releases/download/v0.11.0/nsh-linux-x86_64.tar.gz
+            expected=518c8536ce9c4bbcf47b5827af70404027a2bb7d287c05f1537d0dbbdd4dc287
+            curl -fsSL "$url" -o "$cache/nsh.tar.gz"
+            echo "$expected  $cache/nsh.tar.gz" | sha256sum -c -
+            tar -xzf "$cache/nsh.tar.gz" -C "$cache"
+            rm -f "$cache/nsh.tar.gz"
+            nsh="$(find "$cache" -maxdepth 4 -type f -name nsh | head -n 1)"
+          fi
+          test -x "$nsh"
+          version="$("$nsh" --version)"
+          echo "NSH CLI: $version"
+          echo "$version" | grep -q '0\.11\.0'
+          "$nsh" component add android
+          dirname "$nsh" >> "$GITHUB_PATH"
+
+      - name: Save prebuilt NSH CLI cache even if later steps fail
+        if: always() && steps.cache-nsh.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.strophe-nsh
+          key: spike3-nsh-cli-v0.11.0-linux-x86_64-android
+
+      - name: Cache Android SDK, NDK and emulator image
+        id: cache-android-sdk
+        uses: actions/cache@v6
+        with:
+          path: ~/android-sdk
+          key: spike3-android-sdk-api35-build35-ndk27-api36-google_apis-x86_64-${{ runner.os }}-v1
+
+      - name: Install Android SDK packages (API 35, build-tools 35, NDK 27, emulator image)
+        env:
+          SDK_CACHE_HIT: ${{ steps.cache-android-sdk.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          ANDROID_HOME="$HOME/android-sdk"
+          export ANDROID_HOME
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          mkdir -p "$ANDROID_HOME"
+          if [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" ] && [ -d /usr/local/lib/android/sdk/cmdline-tools ]; then
+            mkdir -p "$ANDROID_HOME/cmdline-tools"
+            cp -a /usr/local/lib/android/sdk/cmdline-tools/. "$ANDROID_HOME/cmdline-tools/"
+          fi
+          if [ "${SDK_CACHE_HIT:-false}" != "true" ]; then
+            SDKMANAGER="/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager"
+            if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager || true)"; fi
+            if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+              echo "sdkmanager not found" >&2
+              exit 1
+            fi
+            yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+            "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.3.13750724" "emulator" "system-images;android-36;google_apis;x86_64"
+          fi
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -d "$ANDROID_HOME/ndk/27.3.13750724"
+          test -x "$ANDROID_HOME/emulator/emulator"
+          test -d "$ANDROID_HOME/system-images/android-36/google_apis/x86_64"
+          "$ANDROID_HOME/platform-tools/adb" version
+
+      - name: Save Android SDK cache even if later steps fail
+        if: always() && steps.cache-android-sdk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/android-sdk
+          key: spike3-android-sdk-api35-build35-ndk27-api36-google_apis-x86_64-${{ runner.os }}-v1
+
+      - name: Cache Cargo registry and target
+        id: cache-cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            harness-spike3/target
+          key: spike3-cargo-${{ runner.os }}-rust-1.101.0-${{ hashFiles('md3/Cargo.toml', 'harness-spike3/**/Cargo.toml', 'patches/nsh-v0.11.0/*.patch') }}
+          restore-keys: |
+            spike3-cargo-${{ runner.os }}-rust-1.101.0-
+
+      - name: Build Spike 3 full harness, Rust twin and TSX twin APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-$HOME/android-sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/harness-spike3/target"
+          nsh package harness-spike3/app --target android --abi x86_64 --name Spike3Harness --out results/spike3/apk-harness
+          nsh package harness-spike3/rust-twin --target android --abi x86_64 --name Spike3RustTwin --out results/spike3/apk-rust-twin
+          nsh package harness-spike3/tsx-twin --target android --abi x86_64 --name Spike3TsxTwin --out results/spike3/apk-tsx-twin
+          for apk in \
+            results/spike3/apk-harness/Spike3Harness.apk \
+            results/spike3/apk-rust-twin/Spike3RustTwin.apk \
+            results/spike3/apk-tsx-twin/Spike3TsxTwin.apk; do
+            test -f "$apk"
+            ls -lh "$apk"
+          done
+
+      - name: Save Cargo cache even if earlier steps failed
+        if: always() && steps.cache-cargo.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            harness-spike3/target
+          key: spike3-cargo-${{ runner.os }}-rust-1.101.0-${{ hashFiles('md3/Cargo.toml', 'harness-spike3/**/Cargo.toml', 'patches/nsh-v0.11.0/*.patch') }}
+
+      - name: Enable KVM
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Create and start Android emulator (newest MULTI_PROFILE WebView image)
+        env:
+          SDK_CACHE_HIT: ${{ steps.cache-android-sdk.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          set -x
+          SDKMANAGER_LOG=sdkmanager.log
+          AVDMANAGER_LOG=avdmanager.log
+          EMULATOR_LOG=emulator.log
+          print_emulator_diagnostics() {
+            rc=$?
+            echo "::group::Android emulator setup diagnostics (exit $rc)"
+            echo "===== df -h $HOME ====="
+            df -h "$HOME" || true
+            for f in "$SDKMANAGER_LOG" "$AVDMANAGER_LOG" "$EMULATOR_LOG"; do
+              if [ -f "$f" ]; then
+                echo "===== tail -n 100 $f ====="
+                tail -n 100 "$f" || true
+              fi
+            done
+            echo "===== ls -la $HOME/.android/avd ====="
+            ls -la "$HOME/.android/avd" || true
+            echo "===== emulator -list-avds ====="
+            DIAG_EMULATOR="${EMULATOR:-$(command -v emulator || true)}"
+            if [ -n "$DIAG_EMULATOR" ]; then "$DIAG_EMULATOR" -list-avds || true; fi
+            echo "::endgroup::"
+            exit "$rc"
+          }
+          trap print_emulator_diagnostics ERR
+          ANDROID_HOME="${ANDROID_HOME:-$HOME/android-sdk}"
+          export ANDROID_HOME
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          unset XDG_CONFIG_HOME
+          AVDMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          if [ ! -x "$AVDMANAGER" ]; then AVDMANAGER="/usr/local/lib/android/sdk/cmdline-tools/latest/bin/avdmanager"; fi
+          if [ ! -x "$AVDMANAGER" ]; then AVDMANAGER="$(command -v avdmanager || true)"; fi
+          if [ -z "$AVDMANAGER" ] || [ ! -x "$AVDMANAGER" ]; then
+            echo "avdmanager not found" >&2
+            exit 1
+          fi
+          EMULATOR="$ANDROID_HOME/emulator/emulator"
+          if [ ! -x "$EMULATOR" ]; then EMULATOR="$(command -v emulator || true)"; fi
+          if [ -z "$EMULATOR" ] || [ ! -x "$EMULATOR" ]; then
+            echo "emulator not found" >&2
+            exit 1
+          fi
+          DEVICE_ID=""
+          DEVICE_LIST="$("$AVDMANAGER" list device 2>/dev/null || true)"
+          DEVICE_LINE="$(printf '%s\n' "$DEVICE_LIST" | grep -i -E -m1 '^id: [0-9]+ or ".*pixel.*"' || true)"
+          if [ -n "$DEVICE_LINE" ]; then
+            DEVICE_ID="$(printf '%s\n' "$DEVICE_LINE" | sed -E 's/^id: ([0-9]+) or ".*"/\1/')"
+          fi
+          if [ -n "$DEVICE_ID" ]; then
+            echo "Using AVD device preset: $DEVICE_ID"
+            "$AVDMANAGER" create avd --force -n spike3-api36 -k "system-images;android-36;google_apis;x86_64" --device "$DEVICE_ID" --path "$ANDROID_AVD_HOME/spike3-api36.avd" < /dev/null 2>&1 | tee "$AVDMANAGER_LOG"
+          else
+            echo "No pixel device preset found; creating AVD without --device"
+            "$AVDMANAGER" create avd --force -n spike3-api36 -k "system-images;android-36;google_apis;x86_64" --path "$ANDROID_AVD_HOME/spike3-api36.avd" < /dev/null 2>&1 | tee "$AVDMANAGER_LOG"
+          fi
+          AVD_CONFIG="$ANDROID_AVD_HOME/spike3-api36.avd/config.ini"
+          if grep -q '^disk\.dataPartition\.size=' "$AVD_CONFIG"; then
+            sed -i -E 's/^disk\.dataPartition\.size=.*/disk.dataPartition.size=2048M/' "$AVD_CONFIG"
+          else
+            echo 'disk.dataPartition.size=2048M' >> "$AVD_CONFIG"
+          fi
+          grep -E '^disk\.dataPartition\.size=' "$AVD_CONFIG"
+          test -d "$ANDROID_AVD_HOME/spike3-api36.avd"
+          test -f "$ANDROID_AVD_HOME/spike3-api36.ini"
+          # The emulator preflight requires 6 GiB * 1.2 free at the AVD
+          # directory; release build and SDK pieces no longer needed go first.
+          rm -rf "$GITHUB_WORKSPACE/harness-spike3/target" "$HOME/.cargo" "$HOME/.gradle" "$HOME/.cache" "$HOME/.npm"
+          rm -rf "$ANDROID_HOME/platforms/android-35" "$ANDROID_HOME/build-tools/35.0.0" \
+            "$ANDROID_HOME/ndk" "$ANDROID_HOME/cmdline-tools" \
+            "$ANDROID_HOME/.temp" "$ANDROID_HOME/.downloadIntermediates" || true
+          df -h "$HOME"
+          nohup "$EMULATOR" -avd spike3-api36 -no-window -no-boot-anim -gpu swiftshader_indirect -no-snapshot -partition-size 2048 > "$EMULATOR_LOG" 2>&1 < /dev/null &
+          EMULATOR_PID=$!
+          for i in $(seq 1 300); do
+            if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
+              echo "emulator exited before boot" >&2
+              tail -n 100 "$EMULATOR_LOG" >&2 || true
+              exit 1
+            fi
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+              break
+            fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
+          adb shell getprop ro.build.version.sdk
+          adb shell dumpsys webviewupdate | tee webviewupdate.txt
+
+      - name: Install Spike 3 APKs
+        run: |
+          set -euo pipefail
+          adb install -r results/spike3/apk-harness/Spike3Harness.apk
+          adb install -r results/spike3/apk-rust-twin/Spike3RustTwin.apk
+          adb install -r results/spike3/apk-tsx-twin/Spike3TsxTwin.apk
+          adb shell pm list packages | grep org.strophe.spike3
+
+      - name: Run Android functional harness (retheme, frame phases, clue cards)
+        run: |
+          set -euo pipefail
+          mkdir -p results/spike3/android-harness
+          adb logcat -c || true
+          adb shell am force-stop org.strophe.spike3 || true
+          adb shell am start -W -n org.strophe.spike3/com.longbridge.nsh.AppActivity
+          done_seen=0
+          for i in $(seq 1 120); do
+            if adb logcat -d -s nsh:I | grep -q 'SPIKE3_DONE'; then done_seen=1; break; fi
+            sleep 1
+          done
+          adb logcat -d -s nsh:I > results/spike3/android-harness/logcat.txt || true
+          adb shell am force-stop org.strophe.spike3 || true
+          if [ "$done_seen" != "1" ]; then
+            echo "::error::Android functional harness did not reach SPIKE3_DONE"
+            tail -n 100 results/spike3/android-harness/logcat.txt || true
+            exit 1
+          fi
+          python harness-spike3/tools/parse_evidence.py results/spike3/android-harness/logcat.txt results/spike3/android-functional.json
+
+      - name: Measure Verdict A on Android emulator (Rust vs TSX twin)
+        run: |
+          set -euo pipefail
+          python harness-spike3/tools/measure_android.py \
+            --rust-pkg org.strophe.spike3.rusttwin \
+            --tsx-pkg org.strophe.spike3.tsxtwin \
+            --out results/spike3/android-verdict-a.json
+
+      - name: Save Android device and engine facts
+        if: always()
+        run: |
+          set -uo pipefail
+          mkdir -p results/spike3/android-harness
+          {
+            echo "SDK=$(adb shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r')"
+            echo "RELEASE=$(adb shell getprop ro.build.version.release 2>/dev/null | tr -d '\r')"
+            echo "ABI=$(adb shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r')"
+            echo "MODEL=$(adb shell getprop ro.product.model 2>/dev/null | tr -d '\r')"
+            echo "DEVICE=$(adb shell getprop ro.product.device 2>/dev/null | tr -d '\r')"
+            echo "WEBVIEW=$(adb shell dumpsys webviewupdate 2>/dev/null | tr -d '\r' | grep -m1 'Current WebView package' || true)"
+          } > results/spike3/device-facts.txt || true
+          adb shell dumpsys webviewupdate > results/spike3/android-harness/webviewupdate.txt 2>/dev/null || true
+
+      - name: Upload Spike 3 Android reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: spike3-android-report
+          path: |
+            results/spike3/
+            webviewupdate.txt
+            emulator.log
+            sdkmanager.log
+            avdmanager.log
+          if-no-files-found: warn

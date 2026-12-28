@@ -1,0 +1,12 @@
+{
+  "name": "Spike3 TSX Shell",
+  "id": "org.strophe.spike3.tsxtwin",
+  "appearance": "system",
+  "theme": "theme.json",
+  "rust": "native",
+  "android": {
+    "allowBackup": false,
+    "minSdk": 29,
+    "targetSdk": 35
+  }
+}

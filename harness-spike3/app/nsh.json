@@ -1,0 +1,14 @@
+{
+  "name": "Strophe Spike 3 Harness",
+  "id": "org.strophe.spike3",
+  "appearance": "system",
+  "theme": "theme.json",
+  "rust": "native",
+  "root": "Spike3App",
+  "android": {
+    "usesCleartextTraffic": true,
+    "allowBackup": false,
+    "minSdk": 29,
+    "targetSdk": 35
+  }
+}
