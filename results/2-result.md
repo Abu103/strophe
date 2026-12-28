@@ -1,61 +1,108 @@
 # Spike 2 result: Android
 
-Date:
-Harness commit:
-NSH commit (expected pinned v0.11.0, commit 02c8f4f, plus patch commits):
-Engine versions (Android WebView version and provider package):
+Date: 28 December 2026
+Harness commit: e28859c (Android profile binding patches, Gradle harness, spike2-ci workflow); documentation update follows
+NSH commit (expected pinned v0.11.0, commit 02c8f4f, plus patch commits): 02c8f4fbae450c705340178e1ce34e49a44961c8 (tag v0.11.0) plus patches/nsh-v0.11.0/0001 to 0009, applied in CI by tools/setup-nsh.sh
+Engine versions (Android WebView version and provider package): Android WebView 133.0.6943.137, provider package com.google.android.webview (API 36 google_apis emulator)
+Device class: GitHub hosted ubuntu-latest runner with KVM and an API 36 google_apis x86_64 emulator, not the owner phone
 
 ## Device facts
 
 | Fact | Value |
 | --- | --- |
-| Device model or emulator image | |
-| Android version and API level | |
-| ABI (32-bit or 64-bit) | |
-| RAM | |
-| WebView version and provider package | |
-| MULTI_PROFILE supported at runtime (yes / no) | |
-| Multi-process WebView state | |
-| Concurrent profiles tested (yes / no) | |
-| If MULTI_PROFILE is absent: steps 2, 7 and 8 only and note concurrent profiles untested | |
+| Device model or emulator image | Emulator sdk_gphone64_x86_64 (emu64xa), image system-images;android-36;google_apis;x86_64 |
+| Android version and API level | Android 16, API 36 |
+| ABI (32-bit or 64-bit) | x86_64 (64-bit) |
+| RAM | 2,532,300 kB MemTotal reported by /proc/meminfo on the emulator (configured 2560 MB) |
+| WebView version and provider package | 133.0.6943.137, com.google.android.webview |
+| MULTI_PROFILE supported at runtime (yes / no) | yes (WebViewFeature.MULTI_PROFILE true) |
+| Multi-process WebView state | WebViewCompat.isMultiProcessEnabled true; MULTI_PROFILE requires multi-process mode |
+| Concurrent profiles tested (yes / no) | yes, on the emulator: named profiles A and B plus the engine Default profile in one app process |
+| If MULTI_PROFILE is absent: steps 2, 7 and 8 only and note concurrent profiles untested | not triggered; MULTI_PROFILE and multi-process are true at runtime |
+
+## Automated evidence
+
+- Workflow: `.github/workflows/spike2-ci.yml`, job `android-spike2`, run 52259741048, conclusion success: https://github.com/Abu103/strophe/actions/runs/52259741048
+- Run id: `ciandroid1798447926`. Machine-readable verdicts in artifact `spike2-android-report`: `fail-closed.json` PASS, `phase1.json` PASS, `restore.json` PASS, plus `device-facts.txt`, `harness-logcat.txt`, `logcat.txt`, `probe-server.log`, `webviewupdate.txt`, `meminfo.txt`.
+- CI also materializes `vendor/nsh` from the pinned tarball, applies patches 0001 to 0009, and compiles the patched NSH Android Java runtime (`WebBox.java`, `WebDownloads.java`, `Mounter.java`, `ProfileBinding.java`, `ProfilePermissions.java`) with `androidx.webkit:webkit:1.12.1` inside the Gradle harness APK. The workflow fails closed on patch failure, missing patched symbols, bridge presence, build failure, profile read-back mismatch, any probe error, missing verdict, or any failed verdict check.
+- Harness slots: A binds named profile `S2_<run>_A`, B binds `S2_<run>_B`; the harness-only Default slot opens the actual engine Default profile (`read_back=Default`) as a plain WebView and product `ProfileBinding` rejects that name. The harness drives localhost probe-server endpoints automatically and captures profile cookie managers, permission callbacks, popup views and downloads.
+- Run 52259741048 built and ran after the final harness/CI changes. Spike 0 (`spike-ci` run 52253155257, success) and Spike 1 (`spike1-ci` run 52253155219, success) were green on 89cecdc, which carries the final NSH patches, probe server and tools; later commits touch only `harness-spike2-android/` and `.github/workflows/spike2-ci.yml`, so those checks remain green.
 
 ## Pass table
 
 | Pass line | Target | Measured | Met |
 | --- | --- | --- | --- |
-| Isolation proof per storage type (design section 3) | every row isolated with positive control in A | | |
-| Binding fails closed | forced failure creates no view | | |
-| Warm switch latency | p95 at most 150 ms over 100 switches after one warm-up; camera check recorded | | |
-| Cold switch latency | p95 at most 2.5 s over 100 switches after one warm-up; camera check recorded | | |
-| Restart switch latency | p95 at most 4 s | | |
-| Soak | 30 minutes random switching; app never killed; evictions and renderer kills counted | | |
-| Downloads | profile cookie jar; works | | |
-| Permissions | prompt per profile and origin; asked again in B | | |
-| Renderer crash replacement | view rebuilds in the same profile | | |
-| Fullscreen | still works | | |
-| Engine-level proof | view profile name matches expectation and ProfileStore lists both | | |
+| Isolation proof per storage type (design section 3) | every row isolated with positive control in A | Script cookie, HttpOnly cookie, localStorage, sessionStorage, IndexedDB, Cache Storage, service worker and HTTP cache all PASS in the server verdict for A, B and Default; A positive control PASS; A still holds A's value after B is set; B refuses A's values; Default empty in every probe; sessionStorage present in A and B before kill and absent after relaunch (per view); all eight also PASS after kill + relaunch with the same run id. Verdicts fail-closed.json, phase1.json and restore.json PASS in run 52259741048 | Yes (automated localhost probes on emulator) |
+| Binding fails closed | forced failure creates no view | Fail-closed phase: `Default` name rejected with no view, empty name rejected, null name rejected, forced read-back mismatch rejected and the view destroyed with no view returned; valid binding read-back matches and ProfileStore lists the profile. Every view bind in first/restore verifies read-back before first load. fail-closed.json PASS | Yes (automated) |
+| Warm switch latency | p95 at most 150 ms over 100 switches after one warm-up; camera check recorded | not measured in CI | Pending owner manual |
+| Cold switch latency | p95 at most 2.5 s over 100 switches after one warm-up; camera check recorded | not measured in CI | Pending owner manual |
+| Restart switch latency | p95 at most 4 s | not measured in CI | Pending owner manual |
+| Soak | 30 minutes random switching; app never killed; evictions and renderer kills counted | not measured in CI | Pending owner manual |
+| Downloads | profile cookie jar; works | A and B downloads authorized using each profile's own cookie manager; Default unauthorized with no login cookie sent; server download checks PASS. DownloadListener is wired and direct profile-cookie fetch drives the existing `/download` endpoint for all slots | Yes (automated localhost probes) |
+| Permissions | prompt per profile and origin; asked again in B | Slot A prompt for VIDEO_CAPTURE and AUDIO_CAPTURE granted and `getUserMedia` outcome granted; slot B prompt observed again, denied, outcome denied; ProfilePermissions store prototype compiled in the fork. NSH WebBox dialog path not run inside a packaged app | Yes for harness prompt path; NSH dialog path pending owner manual |
+| Renderer crash replacement | view rebuilds in the same profile | WebBox.revive now calls bindWeb(profileName) so a rebuilt view binds the same profile; compiled in CI; runtime chrome://crash reload not run | Pending owner manual |
+| Fullscreen | still works | not measured in CI | Pending owner manual |
+| Engine-level proof | view profile name matches expectation and ProfileStore lists both | Slot A, B and Default read-back names match expected `S2_<run>_A`, `S2_<run>_B` and `Default`; ProfileStore lists `Default`, `S2_<run>_A`, `S2_<run>_B`; same names after kill and relaunch; multi-process enabled; `typeof window.nsh` is undefined in A, B and Default; popup child binds the opener profile; verified in phase1.json and restore.json | Yes (automated) |
+
+Additional automated checks from phase 1 and restore:
+
+- Popup sharing: `window.open` opened a child WebView bound to A's profile; child report inherited opener script cookie, localStorage, IndexedDB and Cache Storage; popup profile read-back matched A; server popup checks PASS.
+- Bridge removal: `/bridge` reports `typeof window.nsh == "undefined"` in A, B and Default (server observation checks and harness bridge summary PASS).
+- Cookie names: profile cookie managers showed script cookie only in A before B was set (A had probe_http, probe_login, probe_script; B and Default had none), and A/B/Default downloads confirmed cookie separation.
+- Restore: CI killed the app with `am force-stop`, verified relaunch, re-probed A, B and Default with the same run id; all persistent stores and cookies survived; sessionStorage absent in the new views; profiles read back unchanged.
+
+## Patch table
+
+Patches are in `patches/nsh-v0.11.0/` and are applied by `tools/setup-nsh.sh` after 0001 to 0005. Lines are counted against pinned 02c8f4f after 0001 to 0005.
+
+| Item | Files | Lines | Done or estimated | Rebase risk |
+| --- | --- | --- | --- | --- |
+| Pass profileName prop from Rust Android encode to Mounter/WebBox; bind at first WebView creation and revive, validate name, reject engine Default and empty/null, read back before use, destroy view and emit error on failure | `crates/nsh-platform-android/src/encode.rs`, `crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java`, `crates/nsh-platform-android/java/com/longbridge/nsh/WebBox.java`, `crates/nsh-platform-android/java/com/longbridge/nsh/ProfileBinding.java` (new) | 0006: +295 -45 (4 files; ProfileBinding +205) | Done; compiled in CI with androidx.webkit, exercised by fail-closed/first/restore probes | Medium (WebBox lifecycle and configure signature) |
+| Use bound profile's cookie manager for downloads and expose profile service worker, web storage and geolocation objects | `WebBox.java`, `WebDownloads.java`, `ProfileBinding.java` helpers | 0008: +15 -1; helpers included in 0006 (+~25) | Cookie manager done and download auth PASS in harness; WebDownloads path compiled in fork; NSH call sites for service worker/storage/geolocation not all switched (estimated +30 to +80 lines to audit) | Medium |
+| Remove page bridge (`window.nsh` and `addJavascriptInterface`) | `WebBox.java` | 0007: +2 -14 | Done; runtime probe undefined in all slots | Low |
+| Permission prompt per profile and origin for camera and microphone | `WebBox.java`, `ProfilePermissions.java` (new) | 0009: +97 -4 | Prototype done and compiled; harness WebChromeClient prompt path proves A granted and B asked then denied; NSH WebBox dialog runtime path pending owner manual | Medium |
+| Rebuilt WebView after renderer crash on same profile | `WebBox.java` (`revive` uses `bindWeb(profileName)`) | included in 0006 | Implemented and compiled; runtime crash probe pending owner manual | Medium |
+| Popups in same bound profile | harness-only popup binding through ProfileBinding; no NSH `WebBox.onCreateWindow` patch added because Spike 0 showed Site-1 needs no popup | 0 in fork | Harness popup sharing proof PASS; NSH popup patch not added | Low |
+| Fullscreen, input checklist, queued delete, restart-mode data directory suffix | none in this slice | not estimated yet | Not implemented; pending owner manual | Medium to high |
+
+Total Android patch size against pinned 02c8f4f after 0001 to 0005: 6 files touched, +407 -62 lines across patches 0006 to 0009 (`WebBox.java`, `Mounter.java`, `WebDownloads.java`, `encode.rs`, new `ProfileBinding.java`, new `ProfilePermissions.java`).
+
+Day 1 gate note: the patched Android Java runtime compiles with androidx.webkit and runs on the emulator in the Gradle harness APK. A full NSH Rust runtime/`nsh package` APK build from the fork was not run in this automated slice and remains a pending gate item.
 
 ## RAM curve
 
+Not measured in CI. Emulator RAM fact is recorded above; the real low-end phone RAM curve remains owner manual and must be filled here from three 30 s idle runs per live-view count.
+
 | Live views (1, 2, 4, 8, 16) | Run 1 PSS | Run 2 PSS | Run 3 PSS | Median | Marginal cost per view |
 | --- | --- | --- | --- | --- | --- |
-| 1 | | | | | |
-| 2 | | | | | |
-| 4 | | | | | |
-| 8 | | | | | |
-| 16 | | | | | |
+| 1 | pending | pending | pending | pending | pending |
+| 2 | pending | pending | pending | pending | pending |
+| 4 | pending | pending | pending | pending | pending |
+| 8 | pending | pending | pending | pending | pending |
+| 16 | pending | pending | pending | pending | pending |
 
 ## Observations
 
-Leak-probe run ids:
-Renderer crash and process kill results:
-Soak eviction and renderer kill count; low-memory killer logcat hits:
-Any surprise:
+Leak-probe run id: `ciandroid1798447926` (run 52259741048). All three verdict JSON files PASS; probe server overall PASS and positive control PASS in first and restore; no probe errors.
+Renderer crash and process kill results: process kill and cold relaunch tested in CI; A and B cookies and all persistent stores survived; sessionStorage absent in the new views; profile names and ProfileStore listing unchanged after restart. Renderer crash replacement is implemented in the revive path but not executed in CI.
+Soak eviction and renderer kill count; low-memory killer logcat hits: not measured in CI; owner manual pending.
+Any surprise: Android WebView audio capture needs `MODIFY_AUDIO_SETTINGS` in the manifest in addition to `CAMERA` and `RECORD_AUDIO`; without it `getUserMedia` reports NotReadableError even when the WebChromeClient grants the page. ProfileStore and profile read-back calls must run on the UI thread. Cookies and Cache Storage need a flush and a page leave before a force-stop to persist reliably. The API 36 google_apis image carries WebView 133 (API 35 image carried WebView 124); ProfileStore returns the expected list on UI thread on both.
 
 ## Decision
 
-Decision: GO / NO-GO / GO WITH CHANGES
+Decision: GO / NO-GO / GO WITH CHANGES: automated Android isolation, fail-closed binding, profile read-back, downloads cookie separation, permission prompt, popup sharing, bridge removal and process-kill restore are PASS in CI on the API 36 emulator with the patched NSH Android Java runtime. Automated evidence supports GO for the isolation and fail-closed pass lines. Final decision remains pending the owner-manual real-phone items below.
 
-Exit taken if not GO (raise minimum spec, ship restart mode, or option E):
+Exit taken if not GO (raise minimum spec, ship restart mode, or option E): none yet; automated evidence does not require an exit.
 
-Surprises, and design doc sections to change:
+Surprises, and design doc sections to change: design section 3.3 should note the Android WebView `MODIFY_AUDIO_SETTINGS` manifest requirement for camera/microphone prompts, the UI-thread requirement for ProfileStore/profile read-back, and that profile data needs CookieManager.flush plus leaving the page before an OS kill. The engine Default profile read-back is `Default`; product ProfileBinding rejects it and the harness-only Default slot is the only path to it.
+
+## Owner manual steps still pending
+
+Run these on the real low-end phone over adb, not in CI. Follow `docs/Spike_plan.md` section 5 (Spike 2) and never commit or log real origins, account names, tokens or cookie values. Use the CI artifact `spike2-harness-android-apk` (`app-debug.apk`) and `adb reverse tcp:8750 tcp:8750` / `tcp:8751 tcp:8751` with `probe-server/probe_server.py` running on the host.
+
+1. Real low-end phone soak: install the debug harness on the phone, confirm `MULTI_PROFILE=true` from the fail-closed/first verdict engine block, then run 30 minutes of random profile switching with harness-only least-recently-used eviction. Count evictions and renderer kills; watch `adb logcat` for the low-memory killer. Pass: the app is never killed in the soak.
+2. RAM curve on the real device: sample 1, 2, 4, 8 and 16 live views, 30 s idle, 3 runs, take median and marginal cost per view. Sum Total PSS from `adb shell dumpsys meminfo <app>` for the app process plus each new WebView renderer process found by comparing `adb shell ps -A` before and after. Fill the RAM curve table above.
+3. Switch latency and camera measurement: use local pages with one solid color per profile, release build. Measure warm (view live), cold (view not created) and restart switches separately: 100 switches per case after one warm-up, instrumented end at `postVisualStateCallback` then the next Choreographer frame; report p50, p95 and max. Film 10 switches per case with a 120 fps or faster camera; if camera and instrumented numbers differ by more than a frame, camera wins. Pass lines: warm p95 at most 150 ms, cold p95 at most 2.5 s, restart p95 at most 4 s.
+4. Real-site sign-in: copy `spike.example.json` to `spike.local.json` locally (gitignored), push it to the phone's app-private files directory with `adb push` and `run-as`, sign in to Site-1 by hand in profile A, confirm B and Default stay signed out, kill and relaunch with `adb shell am force-stop org.strophe.spike2`, and confirm A is still signed in. Record only the Site-N label and cookie names in `spike.local.json`, never in results or logs.
+5. Concurrent profiles on the A03 or Vivo phone: run the same fail-closed, first and restore phases on the real phone over adb (or install the packaged app). Record API level, ABI, RAM, WebView version, MULTI_PROFILE, multi-process state, simultaneous A/B/Default views and engine read-back. If the phone lacks MULTI_PROFILE, run steps 2, 7 and 8 only and record that concurrent profiles are untested; a second phone with MULTI_PROFILE is then needed.
+6. Additional lifecycle manual checks before final decision: renderer crash replacement with `chrome://crash` (view rebuilds in the same profile), fullscreen, queued profile delete and restart, restart-mode data directory suffix on a non-MULTI_PROFILE device, and the full `nsh package` Android build from the patched fork (Day 1 gate) with real input checks.
