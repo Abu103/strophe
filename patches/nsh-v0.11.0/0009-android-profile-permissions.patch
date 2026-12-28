@@ -1,0 +1,140 @@
+diff --git a/crates/nsh-platform-android/java/com/longbridge/nsh/ProfilePermissions.java b/crates/nsh-platform-android/java/com/longbridge/nsh/ProfilePermissions.java
+new file mode 100644
+index 0000000..e6f2479
+--- /dev/null
++++ b/crates/nsh-platform-android/java/com/longbridge/nsh/ProfilePermissions.java
+@@ -0,0 +1,63 @@
++package com.longbridge.nsh;
++
++import android.app.Activity;
++import android.app.AlertDialog;
++import android.content.Context;
++import android.content.SharedPreferences;
++import java.util.List;
++
++/**
++ * Per-profile, per-origin permission decisions for camera and microphone.
++ *
++ * <p>Android's OS grant is app-wide; this store keeps the app's own answer
++ * per profile and origin so profile B asks again even after A was granted.
++ */
++final class ProfilePermissions {
++    private static final String STORE = "nsh_profile_permissions";
++
++    interface Decision {
++        void answered(boolean allowed);
++    }
++
++    private final SharedPreferences prefs;
++
++    ProfilePermissions(Context context) {
++        prefs = context.getApplicationContext().getSharedPreferences(STORE, Context.MODE_PRIVATE);
++    }
++
++    private static String key(String profile, String origin, String kind) {
++        return profile + "\n" + origin + "\n" + kind;
++    }
++
++    boolean decided(String profile, String origin, String kind) {
++        return prefs.contains(key(profile, origin, kind));
++    }
++
++    boolean allowed(String profile, String origin, String kind) {
++        return prefs.getBoolean(key(profile, origin, kind), false);
++    }
++
++    void remember(String profile, String origin, List<String> kinds, boolean allowed) {
++        SharedPreferences.Editor editor = prefs.edit();
++        for (String kind : kinds) {
++            editor.putBoolean(key(profile, origin, kind), allowed);
++        }
++        editor.apply();
++    }
++
++    void prompt(Activity activity, String profile, String origin, List<String> kinds, Decision decision) {
++        new AlertDialog.Builder(activity)
++                .setTitle("Allow camera and microphone?")
++                .setMessage("Profile " + profile + " on " + origin)
++                .setPositiveButton("Allow", (dialog, which) -> {
++                    remember(profile, origin, kinds, true);
++                    decision.answered(true);
++                })
++                .setNegativeButton("Deny", (dialog, which) -> {
++                    remember(profile, origin, kinds, false);
++                    decision.answered(false);
++                })
++                .setOnCancelListener(dialog -> decision.answered(false))
++                .show();
++    }
++}
+diff --git a/crates/nsh-platform-android/java/com/longbridge/nsh/WebBox.java b/crates/nsh-platform-android/java/com/longbridge/nsh/WebBox.java
+index 08a199b..18ec59b 100644
+--- a/crates/nsh-platform-android/java/com/longbridge/nsh/WebBox.java
++++ b/crates/nsh-platform-android/java/com/longbridge/nsh/WebBox.java
+@@ -482,6 +482,7 @@ final class WebBox extends WidgetBox {
+         public void onPermissionRequest(PermissionRequest request) {
+             List<String> granted = new ArrayList<>();
+             List<String> system = new ArrayList<>();
++            List<String> kinds = new ArrayList<>();
+             for (String resource : request.getResources()) {
+                 String kind, permission;
+                 if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) {
+@@ -499,13 +500,42 @@ final class WebBox extends WidgetBox {
+                 }
+                 granted.add(resource);
+                 system.add(permission);
++                kinds.add(kind);
+             }
+-            if (granted.isEmpty()) {
++            if (granted.isEmpty() || web == null || profileName == null) {
+                 request.deny();
+                 return;
+             }
+             String[] resources = granted.toArray(new String[0]);
+             Context context = getContext();
++            String origin = request.getOrigin() == null ? "" : request.getOrigin().toString();
++            ProfilePermissions permissions = new ProfilePermissions(context);
++            List<String> undecided = new ArrayList<>();
++            for (String kind : kinds) {
++                if (!permissions.decided(profileName, origin, kind)) undecided.add(kind);
++            }
++            boolean allowed = true;
++            if (undecided.isEmpty()) {
++                for (String kind : kinds) allowed &= permissions.allowed(profileName, origin, kind);
++            }
++            if (!undecided.isEmpty()) {
++                Activity activity = SystemUi.activity(context);
++                if (activity == null) {
++                    request.deny();
++                    return;
++                }
++                permissions.prompt(activity, profileName, origin, undecided, answer -> {
++                    if (!answer) request.deny();
++                    else finishPermissionGrant(request, system, resources, context);
++                });
++                return;
++            }
++            if (allowed) finishPermissionGrant(request, system, resources, context);
++            else request.deny();
++        }
++
++        private void finishPermissionGrant(PermissionRequest request, List<String> system,
++                String[] resources, Context context) {
+             List<String> missing = new ArrayList<>();
+             for (String p : system) {
+                 if (context.checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) missing.add(p);
+@@ -514,11 +544,11 @@ final class WebBox extends WidgetBox {
+                 request.grant(resources);
+             } else if (SystemUi.activity(context) != null) {
+                 boolean asked = Permissions.ask(SystemUi.activity(context), missing.toArray(new String[0]), results -> {
+-                    boolean allowed = results != null && results.length > 0;
++                    boolean granted = results != null && results.length > 0;
+                     if (results != null) {
+-                        for (int r : results) allowed &= r == PackageManager.PERMISSION_GRANTED;
++                        for (int r : results) granted &= r == PackageManager.PERMISSION_GRANTED;
+                     }
+-                    if (allowed) request.grant(resources);
++                    if (granted) request.grant(resources);
+                     else request.deny();
+                 });
+                 if (!asked) request.deny();

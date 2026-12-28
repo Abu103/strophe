@@ -1,0 +1,551 @@
+diff --git a/crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java b/crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java
+index f20824e..72a74b9 100644
+--- a/crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java
++++ b/crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java
+@@ -4400,9 +4400,10 @@ final class Mounter {
+                 boolean zoomable = b.getInt() != 0;
+                 String allowOrigin = optString(b, objects), allowNavigation = optString(b, objects);
+                 boolean deferDownloads = b.getInt() != 0;
++                String profileName = optString(b, objects);
+                 if (v instanceof WebBox) {
+                     ((WebBox) v).configure(source, injected, before, ua, scroll, js, incognito, zoomable, allowOrigin,
+-                            allowNavigation, deferDownloads);
++                            allowNavigation, deferDownloads, profileName);
+                 }
+                 break;
+             }
+diff --git a/crates/nsh-platform-android/java/com/longbridge/nsh/ProfileBinding.java b/crates/nsh-platform-android/java/com/longbridge/nsh/ProfileBinding.java
+new file mode 100644
+index 0000000..b6a6b9a
+--- /dev/null
++++ b/crates/nsh-platform-android/java/com/longbridge/nsh/ProfileBinding.java
+@@ -0,0 +1,196 @@
++package com.longbridge.nsh;
++
++import android.content.Context;
++import android.webkit.CookieManager;
++import android.webkit.GeolocationPermissions;
++import android.webkit.ServiceWorkerController;
++import android.webkit.WebStorage;
++import android.webkit.WebView;
++import androidx.webkit.Profile;
++import androidx.webkit.ProfileStore;
++import androidx.webkit.WebViewCompat;
++import androidx.webkit.WebViewFeature;
++import java.util.ArrayList;
++import java.util.List;
++
++/**
++ * Binds an Android WebView to a named engine profile at construction.
++ *
++ * <p>The engine Default profile is never a valid name here. Binding is fail
++ * closed: the profile is set before anything else on the new WebView, read
++ * back through WebViewCompat.getProfile, and a mismatch destroys the WebView
++ * and returns no view. Product code has no path to the Default profile.
++ */
++public final class ProfileBinding {
++    public static final String DEFAULT_PROFILE_NAME = "Default";
++    private static final String TAG = "StropheProfileBinding";
++
++    /** Result of a bind or read-back attempt. On failure webView is null. */
++    public static final class Result {
++        public final boolean ok;
++        public final WebView webView;
++        public final String profileName;
++        public final String readBackName;
++        public final String error;
++
++        private Result(boolean ok, WebView webView, String profileName, String readBackName, String error) {
++            this.ok = ok;
++            this.webView = webView;
++            this.profileName = profileName;
++            this.readBackName = readBackName;
++            this.error = error;
++        }
++
++        static Result success(WebView webView, String profileName, String readBackName) {
++            return new Result(true, webView, profileName, readBackName, null);
++        }
++
++        static Result failure(String profileName, String readBackName, String error) {
++            return new Result(false, null, profileName, readBackName, error);
++        }
++    }
++
++    private ProfileBinding() {}
++
++    public static boolean isMultiProfileSupported() {
++        try {
++            return WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE);
++        } catch (Throwable error) {
++            return false;
++        }
++    }
++
++    /** Returns null when the name is acceptable for a product view, else the reason. */
++    public static String validateProfileName(String profileName) {
++        if (!isMultiProfileSupported()) {
++            return "MULTI_PROFILE is not supported by this WebView provider";
++        }
++        if (profileName == null) {
++            return "profileName is required";
++        }
++        if (profileName.isEmpty()) {
++            return "profileName is empty";
++        }
++        if (!profileName.equals(profileName.trim())) {
++            return "profileName has surrounding whitespace";
++        }
++        if (DEFAULT_PROFILE_NAME.equals(profileName)) {
++            return "profileName must not be the engine Default profile";
++        }
++        return null;
++    }
++
++    /** Creates a new WebView bound to profileName; on any failure no view is returned. */
++    public static Result createBoundWebView(Context context, String profileName) {
++        return createBoundWebView(context, profileName, profileName);
++    }
++
++    /** Test seam: forces a read-back mismatch while still destroying the view. */
++    public static Result createBoundWebViewForForcedMismatchTest(
++            Context context, String profileName, String expectedReadBack) {
++        return createBoundWebView(context, profileName, expectedReadBack);
++    }
++
++    private static Result createBoundWebView(Context context, String profileName, String expectedReadBack) {
++        String error = validateProfileName(profileName);
++        if (error != null) {
++            return Result.failure(profileName, null, error);
++        }
++        WebView view = null;
++        try {
++            view = new WebView(context);
++            Result applied = applyProfile(view, profileName, expectedReadBack);
++            if (!applied.ok) {
++                destroyQuietly(view);
++                return Result.failure(profileName, applied.readBackName, applied.error);
++            }
++            return Result.success(view, profileName, applied.readBackName);
++        } catch (Throwable thrown) {
++            destroyQuietly(view);
++            return Result.failure(profileName, null, "profile binding threw: " + messageOf(thrown));
++        }
++    }
++
++    /** Binds an already constructed WebView whose profile has not been touched yet. */
++    public static Result applyProfile(WebView view, String profileName, String expectedReadBack) {
++        String error = validateProfileName(profileName);
++        if (error != null) {
++            return Result.failure(profileName, null, error);
++        }
++        if (view == null) {
++            return Result.failure(profileName, null, "web view is null");
++        }
++        try {
++            WebViewCompat.setProfile(view, profileName);
++            Profile actual = WebViewCompat.getProfile(view);
++            if (actual == null) {
++                return Result.failure(profileName, null, "profile read-back returned null");
++            }
++            String actualName = actual.getName();
++            String expected = expectedReadBack == null ? "" : expectedReadBack;
++            if (!expected.equals(actualName)) {
++                return Result.failure(profileName, actualName,
++                        "profile read-back mismatch: expected " + expected + " got " + actualName);
++            }
++            return Result.success(view, profileName, actualName);
++        } catch (Throwable thrown) {
++            return Result.failure(profileName, null, "profile binding threw: " + messageOf(thrown));
++        }
++    }
++
++    /** Reads back the bound profile name of a live WebView. */
++    public static String readBackProfileName(WebView view) {
++        try {
++            Profile profile = WebViewCompat.getProfile(view);
++            return profile == null ? null : profile.getName();
++        } catch (Throwable thrown) {
++            return null;
++        }
++    }
++
++    /** The bound profile's cookie manager; never the global CookieManager. */
++    public static CookieManager cookieManager(WebView view) {
++        return WebViewCompat.getProfile(view).getCookieManager();
++    }
++
++    /** The bound profile's service worker controller. */
++    public static ServiceWorkerController serviceWorkerController(WebView view) {
++        return WebViewCompat.getProfile(view).getServiceWorkerController();
++    }
++
++    /** The bound profile's geolocation permissions. */
++    public static GeolocationPermissions geolocationPermissions(WebView view) {
++        return WebViewCompat.getProfile(view).getGeolocationPermissions();
++    }
++
++    /** The bound profile's web storage. */
++    public static WebStorage webStorage(WebView view) {
++        return WebViewCompat.getProfile(view).getWebStorage();
++    }
++
++    /** All profile names the engine reports, Default included. */
++    public static List<String> profileNames() {
++        try {
++            return new ArrayList<>(ProfileStore.getInstance().getAllProfileNames());
++        } catch (Throwable thrown) {
++            return new ArrayList<>();
++        }
++    }
++
++    public static String messageOf(Throwable thrown) {
++        String message = thrown.getMessage();
++        return thrown.getClass().getSimpleName() + (message == null ? "" : ": " + message);
++    }
++
++    private static void destroyQuietly(WebView view) {
++        if (view == null) {
++            return;
++        }
++        try {
++            view.stopLoading();
++            view.destroy();
++        } catch (Throwable ignored) {
++            // The view is already gone or unusable.
++        }
++    }
++}
+diff --git a/crates/nsh-platform-android/java/com/longbridge/nsh/WebBox.java b/crates/nsh-platform-android/java/com/longbridge/nsh/WebBox.java
+index 699992f..142c76f 100644
+--- a/crates/nsh-platform-android/java/com/longbridge/nsh/WebBox.java
++++ b/crates/nsh-platform-android/java/com/longbridge/nsh/WebBox.java
+@@ -65,6 +65,10 @@ import org.json.JSONTokener;
+ @SuppressLint({"ViewConstructor", "SetJavaScriptEnabled"})
+ final class WebBox extends WidgetBox {
+     private Page web;
++    /** The bound profile name; set once when the WebView is first made. */
++    private String profileName;
++    /** Binding failed closed: no WebView is created or kept. */
++    private boolean profileRejected;
+     /** Captures sharing this page's texture; ordinary WebViews need no extra layer. */
+     private int captureLayers;
+     /** Source kind (0 none, 1 uri, 2 html) and fields; null before the first load. */
+@@ -120,9 +124,10 @@ final class WebBox extends WidgetBox {
+         }
+     }
+ 
+-    private WebBox(Context context, Mounter mounter, int id, Page web) {
+-        super(context, mounter, id, web);
+-        this.web = web;
++    private WebBox(Context context, Mounter mounter, int id) {
++        // The placeholder holds the box until the first props carry the
++        // profile name; the real WebView is made and bound then.
++        super(context, mounter, id, new android.view.View(context));
+         downloads = new WebDownloads(mounter, id, new WebDownloads.Delegate() {
+             @Override
+             public boolean offersDownloads() {
+@@ -131,7 +136,7 @@ final class WebBox extends WidgetBox {
+ 
+             @Override
+             public String pageUrl() {
+-                return disposed || processGone ? null : WebBox.this.web.getUrl();
++                return disposed || processGone || web == null ? null : WebBox.this.web.getUrl();
+             }
+ 
+             @Override
+@@ -139,7 +144,6 @@ final class WebBox extends WidgetBox {
+                 return mounter.allowsWebview(url, allowOrigin, allowNavigation);
+             }
+         });
+-        attach(web);
+     }
+ 
+     /** The core's request {@code request} for download {@code download}: 0 start into {@code staging}, 1 cancel. */
+@@ -258,7 +262,7 @@ final class WebBox extends WidgetBox {
+ 
+     /** The appearance shown changed (the system's, or the app's): the page's follows. */
+     void appearanceChanged() {
+-        if (!disposed && !processGone) web.setNight(mounter.night());
++        if (web != null && !disposed && !processGone) web.setNight(mounter.night());
+     }
+ 
+     /**
+@@ -287,11 +291,11 @@ final class WebBox extends WidgetBox {
+ 
+     /** Lets captures sample the page without replaying its functor at another viewport size. */
+     void retainCaptureLayer() {
+-        if (captureLayers++ == 0) web.setLayerType(View.LAYER_TYPE_HARDWARE, null);
++        if (captureLayers++ == 0 && web != null && !disposed) web.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+     }
+ 
+     void releaseCaptureLayer() {
+-        if (--captureLayers == 0) web.setLayerType(View.LAYER_TYPE_NONE, null);
++        if (--captureLayers == 0 && web != null && !disposed) web.setLayerType(View.LAYER_TYPE_NONE, null);
+     }
+ 
+     /**
+@@ -301,17 +305,53 @@ final class WebBox extends WidgetBox {
+      * and shows what it has instead.
+      */
+     static Box make(Context context, Mounter mounter, int id) {
+-        Page web;
++        return new WebBox(context, mounter, id);
++    }
++
++    /**
++     * Makes the first WebView for this box and binds it to {@code requested}
++     * before anything else runs on it. A rejected name, missing feature or
++     * read-back mismatch destroys the view and emits an error; no view stays.
++     */
++    private boolean bindWeb(String requested) {
++        String name = requested == null ? "" : requested;
++        String invalid = ProfileBinding.validateProfileName(name);
++        if (invalid != null) {
++            return rejectProfile(invalid);
++        }
++        Page fresh;
+         try {
+-            web = new Page(context, mounter.night());
++            fresh = new Page(getContext(), mounter.night());
+         } catch (RuntimeException e) {
+             android.util.Log.w("nsh", "WebView is not available: " + e);
+             mounter.eventMap(id, Native.ERROR, new String[] {"message", "code"},
+                     new Object[] {"WebView is not available: " + e.getMessage(),
+                             "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM"});
+-            return new Box(context, mounter, id);
++            return false;
+         }
+-        return new WebBox(context, mounter, id, web);
++        ProfileBinding.Result bound = ProfileBinding.applyProfile(fresh, name, name);
++        if (!bound.ok) {
++            try {
++                fresh.stopLoading();
++                fresh.destroy();
++            } catch (RuntimeException ignored) {
++                // The view is gone either way.
++            }
++            return rejectProfile(bound.error == null ? "profile binding failed" : bound.error);
++        }
++        web = fresh;
++        profileName = name;
++        attach(fresh);
++        replaceWidget(fresh);
++        return true;
++    }
++
++    private boolean rejectProfile(String message) {
++        profileRejected = true;
++        android.util.Log.w("nsh", "web view profile binding refused: " + message);
++        mounter.eventMap(id, Native.ERROR, new String[] {"message", "code"},
++                new Object[] {"profile binding failed closed: " + message, "ERR_NSH_PROFILE_UNAVAILABLE"});
++        return false;
+     }
+ 
+     /** Called from the page on a binder thread. */
+@@ -387,12 +427,13 @@ final class WebBox extends WidgetBox {
+         public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+             // Returning true for every WebView keeps the app alive: unhandled,
+             // Android ends the app's process along with the renderer.
+-            if (disposed || processGone || view != web) return true;
++            if (disposed || processGone || web == null || view != web) return true;
+             processGone = true;
+             endFullScreen();
+             cancelEvaluations("ERR_NSH_WEBVIEW_ABORTED", "The web content process terminated");
+             // A WebView with a lost renderer cannot be reused: drop it and
+-            // make a new one when the app asks for a page again.
++            // make a new one, bound to the same profile, when the app asks
++            // for a page again.
+             removeView(web);
+             web.destroy();
+             String message = detail.didCrash()
+@@ -532,6 +573,7 @@ final class WebBox extends WidgetBox {
+     }
+ 
+     private void state(int kind, String url, boolean loading) {
++        if (web == null) return;
+         String[] keys = {"url", "title", "loading", "canGoBack", "canGoForward"};
+         Object[] values = {url, Objects.toString(web.getTitle(), ""), loading, web.canGoBack(), web.canGoForward()};
+         if (mounter.wants(id, kind)) mounter.eventMap(id, kind, keys, values);
+@@ -594,11 +636,15 @@ final class WebBox extends WidgetBox {
+     @SuppressWarnings("deprecation") // setSaveFormData: still honored before Android 8.
+     void configure(Object[] source, String injected, String injectedBefore, String userAgent,
+             boolean scrollable, boolean javaScriptEnabled, boolean incognito, boolean zoomable,
+-            String allowOrigin, String allowNavigation, boolean deferDownloads) {
+-        if (disposed) return;
++            String allowOrigin, String allowNavigation, boolean deferDownloads, String requestedProfile) {
++        if (disposed || profileRejected) return;
+         this.deferDownloads = deferDownloads;
+         boolean revived = processGone;
+         if (processGone && !revive()) return;
++        if (web == null) {
++            if (profileName != null) return;
++            if (!bindWeb(requestedProfile)) return;
++        }
+         if (!javaScriptEnabled) cancelEvaluations("ERR_NSH_WEBVIEW_SCRIPT", "JavaScript is disabled");
+         // Read with the first props: the core keeps it from changing.
+         if (this.source == null && incognito) {
+@@ -615,7 +661,7 @@ final class WebBox extends WidgetBox {
+         this.injected = injected;
+         this.injectedBefore = injectedBefore;
+         // The page shown takes the change now; pages loaded later as they start.
+-        if (this.source != null && scrollable != this.scrollable) web.evaluateJavascript(noScroll(scrollable), null);
++        if (web != null && this.source != null && scrollable != this.scrollable) web.evaluateJavascript(noScroll(scrollable), null);
+         this.scrollable = scrollable;
+         this.javaScriptEnabled = javaScriptEnabled;
+         if (this.source == null) {
+@@ -650,6 +696,7 @@ final class WebBox extends WidgetBox {
+     }
+ 
+     private void loadSource() {
++        if (disposed || profileRejected || web == null || source == null) return;
+         switch ((int) source[0]) {
+             case 1:
+                 inlinePending = false;
+@@ -695,21 +742,10 @@ final class WebBox extends WidgetBox {
+      */
+     @SuppressWarnings("deprecation") // setSaveFormData, as in configure.
+     private boolean revive() {
+-        Page fresh;
+-        try {
+-            fresh = new Page(getContext(), mounter.night());
+-        } catch (RuntimeException e) {
+-            android.util.Log.w("nsh", "WebView is not available: " + e);
+-            mounter.eventMap(id, Native.ERROR, new String[] {"message", "code"},
+-                    new Object[] {"WebView is not available: " + e.getMessage(),
+-                            "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM"});
+-            return false;
+-        }
+-        web = fresh;
+-        attach(fresh);
+-        replaceWidget(fresh);
++        // Rebuild the view on the same bound profile, never the Default one.
++        if (!bindWeb(profileName)) return false;
+         processGone = false;
+-        WebSettings settings = fresh.getSettings();
++        WebSettings settings = web.getSettings();
+         if (incognito) {
+             settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+             settings.setSaveFormData(false);
+@@ -717,19 +753,20 @@ final class WebBox extends WidgetBox {
+         if (zoomable) zoom(settings);
+         settings.setJavaScriptEnabled(javaScriptEnabled);
+         if (userAgent != null) settings.setUserAgentString(userAgent);
+-        fresh.setVerticalScrollBarEnabled(scrollable);
+-        fresh.setHorizontalScrollBarEnabled(scrollable);
++        web.setVerticalScrollBarEnabled(scrollable);
++        web.setHorizontalScrollBarEnabled(scrollable);
+         return true;
+     }
+ 
+     /** Commands 4–9 of `Mounter.command`. */
+     void command(int kind, String text) {
+-        if (disposed) return;
++        if (disposed || profileRejected) return;
+         if (processGone) {
+             // reload() shows the app's page again in a new WebView.
+             if (kind == 4 && source != null && revive()) loadSource();
+             return;
+         }
++        if (web == null) return;
+         if (kind >= 4 && kind <= 6) {
+             cancelEvaluations("ERR_NSH_WEBVIEW_ABORTED", "The document navigated");
+         }
+@@ -752,8 +789,9 @@ final class WebBox extends WidgetBox {
+      * own request; WebView sends them with no subresource or later navigation.
+      */
+     void load(String url, java.util.Map<String, String> headers) {
+-        if (disposed) return;
++        if (disposed || profileRejected) return;
+         if (processGone && !revive()) return;
++        if (web == null) return;
+         cancelEvaluations("ERR_NSH_WEBVIEW_ABORTED", "The document navigated");
+         web.loadUrl(url, headers);
+     }
+@@ -765,7 +803,7 @@ final class WebBox extends WidgetBox {
+      * touch and key handling never sees it. The web view takes the focus, as it does when the user taps it.
+      */
+     void sendInput(int what, float x, float y, String text) {
+-        if (disposed || processGone) return;
++        if (disposed || profileRejected || processGone || web == null) return;
+         if (!web.hasFocus()) web.requestFocus();
+         switch (what) {
+             case 0: tap(x, y); break;
+@@ -827,9 +865,12 @@ final class WebBox extends WidgetBox {
+     /** Starts a request without exposing a page-to-native bridge. */
+     void evaluate(int request, String generation, String start, String poll, String cleanup) {
+         if (disposed) return;
+-        if (processGone || !web.getSettings().getJavaScriptEnabled()) {
+-            evaluationError(request, generation, processGone ? "ERR_NSH_WEBVIEW_ABORTED" : "ERR_NSH_WEBVIEW_SCRIPT",
+-                    processGone ? "The web content process terminated" : "JavaScript is disabled");
++        if (processGone || web == null || !web.getSettings().getJavaScriptEnabled()) {
++            evaluationError(request, generation,
++                    profileRejected ? "ERR_NSH_PROFILE_UNAVAILABLE"
++                            : processGone ? "ERR_NSH_WEBVIEW_ABORTED" : "ERR_NSH_WEBVIEW_SCRIPT",
++                    profileRejected ? "The web view profile is unavailable"
++                            : processGone ? "The web content process terminated" : "JavaScript is disabled");
+             return;
+         }
+         cancelEvaluation(request);
+@@ -841,7 +882,7 @@ final class WebBox extends WidgetBox {
+     }
+ 
+     private boolean active(Evaluation evaluation) {
+-        return !disposed && !processGone && evaluations.get(evaluation.request) == evaluation;
++        return !disposed && !processGone && web != null && evaluations.get(evaluation.request) == evaluation;
+     }
+ 
+     private void runEvaluation(Evaluation evaluation, String script) {
+@@ -915,7 +956,7 @@ final class WebBox extends WidgetBox {
+         Evaluation evaluation = evaluations.remove(request);
+         if (evaluation == null) return;
+         evaluationHandler.removeCallbacks(evaluation.poll);
+-        if (!disposed && !processGone) {
++        if (!disposed && !processGone && web != null) {
+             try {
+                 web.evaluateJavascript(evaluation.cleanupScript, null);
+             } catch (RuntimeException ignored) {
+@@ -933,7 +974,7 @@ final class WebBox extends WidgetBox {
+ 
+     /** The web view a still of the box is taken of ({@link Mounter#freezeDeleted}), or null when it has none. */
+     View stillOf() {
+-        return disposed || processGone ? null : web;
++        return disposed || processGone || web == null ? null : web;
+     }
+ 
+     /**
+@@ -947,7 +988,7 @@ final class WebBox extends WidgetBox {
+         leaveFullScreen();
+         if (still != null) {
+             frozen = still;
+-            web.onPause();
++            if (web != null) web.onPause();
+             replaceWidget(still);
+         }
+         dispose();
+@@ -970,10 +1011,11 @@ final class WebBox extends WidgetBox {
+         disposed = true;
+         downloads.dispose();
+         evaluationHandler.removeCallbacksAndMessages(null);
+-        if (!processGone) {
++        if (!processGone && web != null) {
+             web.stopLoading();
+             removeView(web);
+             web.destroy();
++            web = null;
+         }
+     }
+ }
+diff --git a/crates/nsh-platform-android/src/encode.rs b/crates/nsh-platform-android/src/encode.rs
+index d5e5bb7..04c3021 100644
+--- a/crates/nsh-platform-android/src/encode.rs
++++ b/crates/nsh-platform-android/src/encode.rs
+@@ -1647,6 +1647,8 @@ fn native_props(e: &mut Encoded, p: &NativeProps) {
+             let hosts = w.allow_navigation.as_ref().map(ToString::to_string);
+             e.opt_string(hosts.as_deref());
+             e.bool(w.defer_downloads);
++            // The Android profile name; read when the view is made, fail closed.
++            e.opt_string(w.profile_name.as_deref());
+         }
+         NativeProps::Video(v) => {
+             e.int(4);

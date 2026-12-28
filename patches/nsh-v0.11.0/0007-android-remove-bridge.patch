@@ -1,0 +1,48 @@
+diff --git a/crates/nsh-platform-android/java/com/longbridge/nsh/WebBox.java b/crates/nsh-platform-android/java/com/longbridge/nsh/WebBox.java
+index 142c76f..5c40318 100644
+--- a/crates/nsh-platform-android/java/com/longbridge/nsh/WebBox.java
++++ b/crates/nsh-platform-android/java/com/longbridge/nsh/WebBox.java
+@@ -21,7 +21,6 @@ import android.view.View;
+ import android.view.ViewGroup;
+ import android.view.inputmethod.EditorInfo;
+ import android.view.inputmethod.InputConnection;
+-import android.webkit.JavascriptInterface;
+ import android.webkit.MimeTypeMap;
+ import android.webkit.PermissionRequest;
+ import android.webkit.WebChromeClient;
+@@ -143,6 +142,7 @@ final class WebBox extends WidgetBox {
+             public boolean allows(String url) {
+                 return mounter.allowsWebview(url, allowOrigin, allowNavigation);
+             }
++
+         });
+     }
+ 
+@@ -160,7 +160,7 @@ final class WebBox extends WidgetBox {
+         // Match WKWebView and desktop engines: media the page starts from a native message (WebRTC audio)
+         // must play without a tap inside the page.
+         web.getSettings().setMediaPlaybackRequiresUserGesture(false);
+-        web.addJavascriptInterface(new Bridge(), "nsh");
++        // No page-to-app bridge: window.nsh stays undefined.
+         web.setWebViewClient(new Client());
+         web.setWebChromeClient(new Chrome());
+         web.setDownloadListener(downloads);
+@@ -354,18 +354,6 @@ final class WebBox extends WidgetBox {
+         return false;
+     }
+ 
+-    /** Called from the page on a binder thread. */
+-    private final class Bridge {
+-        @JavascriptInterface
+-        public void postMessage(String data) {
+-            post(() -> {
+-                if (!disposed && !processGone) {
+-                    mounter.eventMap(id, Native.MESSAGE, new String[] {"data"}, new Object[] {data});
+-                }
+-            });
+-        }
+-    }
+-
+     private final class Client extends WebViewClient {
+         /**
+          * Top-level navigations stay within the app's `webview` capability

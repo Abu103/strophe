@@ -1,0 +1,52 @@
+diff --git a/crates/nsh-platform-android/java/com/longbridge/nsh/WebBox.java b/crates/nsh-platform-android/java/com/longbridge/nsh/WebBox.java
+index 5c40318..08a199b 100644
+--- a/crates/nsh-platform-android/java/com/longbridge/nsh/WebBox.java
++++ b/crates/nsh-platform-android/java/com/longbridge/nsh/WebBox.java
+@@ -22,6 +22,7 @@ import android.view.ViewGroup;
+ import android.view.inputmethod.EditorInfo;
+ import android.view.inputmethod.InputConnection;
+ import android.webkit.MimeTypeMap;
++import android.webkit.CookieManager;
+ import android.webkit.PermissionRequest;
+ import android.webkit.WebChromeClient;
+ import android.webkit.RenderProcessGoneDetail;
+@@ -143,6 +144,15 @@ final class WebBox extends WidgetBox {
+                 return mounter.allowsWebview(url, allowOrigin, allowNavigation);
+             }
+ 
++            @Override
++            public CookieManager cookies() {
++                if (web == null || disposed || processGone) return null;
++                try {
++                    return ProfileBinding.cookieManager(web);
++                } catch (RuntimeException ignored) {
++                    return null;
++                }
++            }
+         });
+     }
+ 
+diff --git a/crates/nsh-platform-android/java/com/longbridge/nsh/WebDownloads.java b/crates/nsh-platform-android/java/com/longbridge/nsh/WebDownloads.java
+index 9cb2b3c..9553742 100644
+--- a/crates/nsh-platform-android/java/com/longbridge/nsh/WebDownloads.java
++++ b/crates/nsh-platform-android/java/com/longbridge/nsh/WebDownloads.java
+@@ -77,6 +77,9 @@ final class WebDownloads implements DownloadListener {
+ 
+         /** Whether the web view may show {@code url} (its app's grant and its own narrowing). */
+         boolean allows(String url);
++
++        /** The bound profile's cookie manager; never the global Default jar. Null when unbound. */
++        CookieManager cookies();
+     }
+ 
+     private static final class Download {
+@@ -237,7 +240,8 @@ final class WebDownloads implements DownloadListener {
+     /** The response body of {@code d}'s request, after its redirects. */
+     private InputStream open(Download d) throws IOException {
+         String url = d.url;
+-        CookieManager cookies = CookieManager.getInstance();
++        CookieManager cookies = box.cookies();
++        if (cookies == null) throw new IOException("the web view has no bound profile cookie manager");
+         for (int hop = 0; hop <= REDIRECTS && !d.cancelled; hop++) {
+             HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+             d.connection = c;

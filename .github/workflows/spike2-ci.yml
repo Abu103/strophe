@@ -1,0 +1,383 @@
+name: spike2-ci
+
+# Spike 2 Android profile isolation job. It materializes the pinned NSH
+# v0.11.0 fork with the Android profile binding patches, builds the Gradle
+# harness against the patched Java runtime and androidx.webkit, and runs the
+# fail-closed, isolation and restore phases on a hosted Android emulator.
+# It never reads spike.local.json, never uses secrets and never calls real
+# origins. Any patch, build, read-back mismatch or probe error fails closed.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'harness-spike2-android/**'
+      - 'patches/**'
+      - 'probe-server/**'
+      - 'tools/setup-nsh.sh'
+      - 'tools/check_spike2_verdicts.py'
+      - '.github/workflows/spike2-ci.yml'
+  pull_request:
+    paths:
+      - 'harness-spike2-android/**'
+      - 'patches/**'
+      - 'probe-server/**'
+      - 'tools/setup-nsh.sh'
+      - 'tools/check_spike2_verdicts.py'
+      - '.github/workflows/spike2-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spike2-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-spike2:
+    name: Android Spike 2 profile isolation harness
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Materialize patched NSH v0.11.0 Android fork
+        run: |
+          set -euo pipefail
+          bash tools/setup-nsh.sh
+          test -f vendor/nsh/crates/nsh-platform-android/java/com/longbridge/nsh/ProfileBinding.java
+          test -f vendor/nsh/crates/nsh-platform-android/java/com/longbridge/nsh/ProfilePermissions.java
+          grep -q 'ProfileBinding.applyProfile' vendor/nsh/crates/nsh-platform-android/java/com/longbridge/nsh/WebBox.java
+          grep -q 'ProfileBinding.cookieManager' vendor/nsh/crates/nsh-platform-android/java/com/longbridge/nsh/WebBox.java
+          if grep -q 'addJavascriptInterface' vendor/nsh/crates/nsh-platform-android/java/com/longbridge/nsh/WebBox.java; then
+            echo "::error::NSH Android bridge was not removed by the patch"
+            exit 1
+          fi
+          grep -q 'profile_name.as_deref' vendor/nsh/crates/nsh-platform-android/src/encode.rs
+
+      - name: Enable KVM
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Cache Android SDK packages
+        id: cache-android-sdk
+        uses: actions/cache@v6
+        with:
+          path: ~/android-sdk
+          key: android-sdk-api35-google_apis-x86_64-${{ runner.os }}-v2
+
+      - name: Install Android SDK packages
+        env:
+          SDK_CACHE_HIT: ${{ steps.cache-android-sdk.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          ANDROID_HOME="$HOME/android-sdk"
+          export ANDROID_HOME
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          mkdir -p "$ANDROID_HOME"
+          # avdmanager resolves its SDK root from the cmdline-tools location.
+          if [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" ] && [ -d /usr/local/lib/android/sdk/cmdline-tools ]; then
+            mkdir -p "$ANDROID_HOME/cmdline-tools"
+            cp -a /usr/local/lib/android/sdk/cmdline-tools/. "$ANDROID_HOME/cmdline-tools/"
+          fi
+          if [ "${SDK_CACHE_HIT:-false}" != "true" ]; then
+            SDKMANAGER="/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager"
+            if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager || true)"; fi
+            if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+              echo "sdkmanager not found" >&2
+              exit 1
+            fi
+            yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+            "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          fi
+
+      - name: Install Gradle 8.9 pinned
+        run: |
+          set -euo pipefail
+          url=https://services.gradle.org/distributions/gradle-8.9-bin.zip
+          expected=d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab
+          work="$RUNNER_TEMP/gradle-8.9"
+          mkdir -p "$work"
+          curl -fsSL "$url" -o "$work/gradle.zip"
+          echo "$expected  $work/gradle.zip" | sha256sum -c -
+          unzip -q "$work/gradle.zip" -d "$work"
+          echo "$work/gradle-8.9/bin" >> "$GITHUB_PATH"
+          "$work/gradle-8.9/bin/gradle" --version
+
+      - name: Cache Gradle caches and wrapper
+        id: cache-gradle
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: spike2-gradle-${{ runner.os }}-8.9-${{ hashFiles('harness-spike2-android/**/*.gradle', 'harness-spike2-android/**/*.gradle.kts', 'harness-spike2-android/gradle.properties', 'patches/nsh-v0.11.0/*.patch') }}
+          restore-keys: |
+            spike2-gradle-${{ runner.os }}-8.9-
+            gradle-${{ runner.os }}-8.9-
+
+      - name: Build Spike 2 Android harness APK (patched NSH Android Java + androidx.webkit)
+        working-directory: harness-spike2-android
+        run: |
+          set -euo pipefail
+          ANDROID_HOME="${ANDROID_HOME:-$HOME/android-sdk}"
+          export ANDROID_HOME
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          gradle --no-daemon :app:assembleDebug
+          test -f app/build/outputs/apk/debug/app-debug.apk
+          ls -l app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Save Gradle cache even if later steps fail
+        if: always() && steps.cache-gradle.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: spike2-gradle-${{ runner.os }}-8.9-${{ hashFiles('harness-spike2-android/**/*.gradle', 'harness-spike2-android/**/*.gradle.kts', 'harness-spike2-android/gradle.properties', 'patches/nsh-v0.11.0/*.patch') }}
+
+      - name: Upload Spike 2 harness APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: spike2-harness-android-apk
+          path: harness-spike2-android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Free runner disk space for the AVD
+        run: |
+          set -euo pipefail
+          rm -rf "$HOME/.gradle/caches" "$HOME/.gradle/wrapper"
+          rm -f "$RUNNER_TEMP"/gradle-8.9/*.zip
+          df -h "$HOME"
+
+      - name: Create and start Android emulator (newest image with MULTI_PROFILE WebView)
+        env:
+          SDK_CACHE_HIT: ${{ steps.cache-android-sdk.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          set -x
+          SDKMANAGER_LOG=sdkmanager.log
+          AVDMANAGER_LOG=avdmanager.log
+          EMULATOR_LOG=emulator.log
+          print_emulator_diagnostics() {
+            rc=$?
+            echo "::group::Android emulator setup diagnostics (exit $rc)"
+            echo "===== df -h $HOME ====="
+            df -h "$HOME" || true
+            for f in "$SDKMANAGER_LOG" "$AVDMANAGER_LOG" "$EMULATOR_LOG"; do
+              if [ -f "$f" ]; then
+                echo "===== tail -n 100 $f ====="
+                tail -n 100 "$f" || true
+              fi
+            done
+            echo "===== ls -la $HOME/.android/avd ====="
+            ls -la "$HOME/.android/avd" || true
+            echo "===== emulator -list-avds ====="
+            DIAG_EMULATOR="${EMULATOR:-$(command -v emulator || true)}"
+            if [ -n "$DIAG_EMULATOR" ]; then "$DIAG_EMULATOR" -list-avds || true; fi
+            echo "::endgroup::"
+            exit "$rc"
+          }
+          trap print_emulator_diagnostics ERR
+          ANDROID_HOME="${ANDROID_HOME:-$HOME/android-sdk}"
+          export ANDROID_HOME
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          unset XDG_CONFIG_HOME
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager"; fi
+          if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager || true)"; fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "sdkmanager not found" >&2
+            exit 1
+          fi
+          AVDMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          if [ ! -x "$AVDMANAGER" ]; then AVDMANAGER="/usr/local/lib/android/sdk/cmdline-tools/latest/bin/avdmanager"; fi
+          if [ ! -x "$AVDMANAGER" ]; then AVDMANAGER="$(command -v avdmanager || true)"; fi
+          if [ -z "$AVDMANAGER" ] || [ ! -x "$AVDMANAGER" ]; then
+            echo "avdmanager not found" >&2
+            exit 1
+          fi
+          EMULATOR="$(command -v emulator || true)"
+          if [ -z "$EMULATOR" ]; then EMULATOR="$ANDROID_HOME/emulator/emulator"; fi
+          if [ "${SDK_CACHE_HIT:-false}" != "true" ]; then
+            ( yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses ) 2>&1 | tee "$SDKMANAGER_LOG" >/dev/null || true
+            "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64" 2>&1 | tee -a "$SDKMANAGER_LOG"
+          fi
+          if [ -z "$EMULATOR" ] || [ ! -x "$EMULATOR" ]; then
+            EMULATOR="$(command -v emulator || true)"
+          fi
+          if [ -z "$EMULATOR" ] || [ ! -x "$EMULATOR" ]; then
+            EMULATOR="$ANDROID_HOME/emulator/emulator"
+          fi
+          DEVICE_ID=""
+          DEVICE_LIST="$("$AVDMANAGER" list device 2>/dev/null || true)"
+          DEVICE_LINE="$(printf '%s\n' "$DEVICE_LIST" | grep -i -E -m1 '^id: [0-9]+ or ".*pixel.*"' || true)"
+          if [ -n "$DEVICE_LINE" ]; then
+            DEVICE_ID="$(printf '%s\n' "$DEVICE_LINE" | sed -E 's/^id: ([0-9]+) or ".*"/\1/')"
+          fi
+          if [ -n "$DEVICE_ID" ]; then
+            echo "Using AVD device preset: $DEVICE_ID"
+            "$AVDMANAGER" create avd --force -n spike2-api35 -k "system-images;android-35;google_apis;x86_64" --device "$DEVICE_ID" --path "$ANDROID_AVD_HOME/spike2-api35.avd" < /dev/null 2>&1 | tee "$AVDMANAGER_LOG"
+          else
+            echo "No pixel device preset found; creating AVD without --device"
+            "$AVDMANAGER" create avd --force -n spike2-api35 -k "system-images;android-35;google_apis;x86_64" --path "$ANDROID_AVD_HOME/spike2-api35.avd" < /dev/null 2>&1 | tee "$AVDMANAGER_LOG"
+          fi
+          AVD_CONFIG="$ANDROID_AVD_HOME/spike2-api35.avd/config.ini"
+          if grep -q '^disk\.dataPartition\.size=' "$AVD_CONFIG"; then
+            sed -i -E 's/^disk\.dataPartition\.size=.*/disk.dataPartition.size=2048M/' "$AVD_CONFIG"
+          else
+            echo 'disk.dataPartition.size=2048M' >> "$AVD_CONFIG"
+          fi
+          # Permissions probe needs camera and microphone capture on the emulator.
+          if ! grep -q '^hw\.camera\.back=' "$AVD_CONFIG"; then echo 'hw.camera.back=virtualscene' >> "$AVD_CONFIG"; fi
+          if ! grep -q '^hw\.audioInput=' "$AVD_CONFIG"; then echo 'hw.audioInput=yes' >> "$AVD_CONFIG"; fi
+          grep -E '^(disk\.dataPartition\.size|hw\.camera\.back|hw\.audioInput)=' "$AVD_CONFIG"
+          test -d "$ANDROID_AVD_HOME/spike2-api35.avd"
+          test -f "$ANDROID_AVD_HOME/spike2-api35.ini"
+          nohup "$EMULATOR" -avd spike2-api35 -no-window -no-boot-anim -gpu swiftshader_indirect -no-snapshot -partition-size 2048 > "$EMULATOR_LOG" 2>&1 < /dev/null &
+          EMULATOR_PID=$!
+          for i in $(seq 1 300); do
+            if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
+              echo "emulator exited before boot" >&2
+              tail -n 100 "$EMULATOR_LOG" >&2 || true
+              exit 1
+            fi
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+              break
+            fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
+          adb shell getprop ro.build.version.sdk
+          adb shell dumpsys webviewupdate | tee webviewupdate.txt
+
+      - name: Install Spike 2 harness APK and grant test permissions
+        run: |
+          set -euo pipefail
+          adb install -r harness-spike2-android/app/build/outputs/apk/debug/app-debug.apk
+          adb shell pm grant org.strophe.spike2 android.permission.CAMERA
+          adb shell pm grant org.strophe.spike2 android.permission.RECORD_AUDIO
+          adb shell dumpsys package org.strophe.spike2 | grep -E 'versionName|CAMERA|RECORD_AUDIO' || true
+
+      - name: adb reverse probe ports 8750 and 8751
+        run: |
+          set -euo pipefail
+          adb reverse tcp:8750 tcp:8750
+          adb reverse tcp:8751 tcp:8751
+          adb reverse --list
+
+      - name: Run Spike 2 fail-closed, isolation and restore phases
+        run: |
+          set -uo pipefail
+          mkdir -p results/spike2
+          run="ciandroid$(date +%s)"
+          state="$RUNNER_TEMP/probe-state.json"
+          python probe-server/probe_server.py --main-port 8750 --second-port 8751 --state-file "$state" > results/spike2/probe-server.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          reachable=0
+          for i in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:8750/ >/dev/null 2>&1; then reachable=1; break; fi
+            sleep 0.2
+          done
+          if [ "$reachable" != "1" ]; then
+            echo "::error::probe server did not start"
+            exit 1
+          fi
+          wait_pull() {
+            appfile="$1"
+            localfile="$2"
+            timeout="$3"
+            rm -f "$localfile"
+            for i in $(seq 1 "$timeout"); do
+              if adb shell run-as org.strophe.spike2 cat "files/$appfile" > "$localfile" 2>/dev/null; then
+                if [ -s "$localfile" ]; then return 0; fi
+              fi
+              sleep 1
+            done
+            echo "::error::timed out waiting for $appfile"
+            return 1
+          }
+          adb logcat -c || true
+          adb shell am force-stop org.strophe.spike2 || true
+          adb shell run-as org.strophe.spike2 rm -f files/verdict-fail-closed.json files/verdict-first.json files/verdict-restore.json files/phase1.ready || true
+
+          echo "::group::fail-closed phase"
+          adb shell am start -W -n org.strophe.spike2/.MainActivity --es phase fail-closed --es run "$run" --es origin "http://localhost:8750"
+          wait_pull verdict-fail-closed.json results/spike2/fail-closed.json 90 || true
+          adb shell am force-stop org.strophe.spike2 || true
+          echo "::endgroup::"
+
+          echo "::group::first phase"
+          adb shell am start -W -n org.strophe.spike2/.MainActivity --es phase first --es run "$run" --es origin "http://localhost:8750"
+          wait_pull verdict-first.json results/spike2/phase1.json 300 || true
+          echo "first phase complete; killing process"
+          adb shell am force-stop org.strophe.spike2 || true
+          sleep 2
+          if adb shell pidof org.strophe.spike2 | grep -q .; then
+            echo "::warning::process still present after force-stop"
+          fi
+          echo "::endgroup::"
+
+          echo "::group::restore phase (kill and relaunch)"
+          adb shell am start -W -n org.strophe.spike2/.MainActivity --es phase restore --es run "$run" --es origin "http://localhost:8750"
+          wait_pull verdict-restore.json results/spike2/restore.json 180 || true
+          adb shell am force-stop org.strophe.spike2 || true
+          echo "::endgroup::"
+
+          adb logcat -d -s Spike2Harness:I > results/spike2/harness-logcat.txt || true
+          adb logcat -d > results/spike2/logcat.txt || true
+          {
+            echo "RUN_ID=$run"
+            echo "SDK=$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
+            echo "RELEASE=$(adb shell getprop ro.build.version.release | tr -d '\r')"
+            echo "ABI=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')"
+            echo "MODEL=$(adb shell getprop ro.product.model | tr -d '\r')"
+            echo "DEVICE=$(adb shell getprop ro.product.device | tr -d '\r')"
+            echo "WEBVIEW_VERSION=$(adb shell dumpsys webviewupdate | tr -d '\r' | grep -m1 'Current WebView package' || true)"
+            echo "MULTI_PROCESS=$(adb shell dumpsys webviewupdate | tr -d '\r' | grep -m1 -i 'multiprocess' || true)"
+          } > results/spike2/device-facts.txt
+          adb shell dumpsys webviewupdate > results/spike2/webviewupdate.txt || true
+          adb shell cat /proc/meminfo > results/spike2/meminfo.txt || true
+
+          rc=0
+          python tools/check_spike2_verdicts.py results/spike2 || rc=$?
+          exit "$rc"
+
+      - name: Upload Spike 2 reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: spike2-android-report
+          path: |
+            results/spike2/
+            probe-server.log
+            webviewupdate.txt
+            emulator.log
+            sdkmanager.log
+            avdmanager.log
+          if-no-files-found: warn
