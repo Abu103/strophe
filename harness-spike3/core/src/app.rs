@@ -308,9 +308,10 @@ pub fn Spike3App() -> impl IntoElement {
                                     .text_color(move || theme().muted_foreground),
                             ),
                     )
-                    .child(
-                        list(move || ui.palette_count.get(), |at| {
-                            let filtered = ui.filtered;
+                    .child({
+                        let palette_count = ui.palette_count;
+                        let filtered = ui.filtered;
+                        list(move || palette_count.get(), move |at| {
                             view()
                                 .h(px(32.0))
                                 .px(px(6.0))
@@ -336,8 +337,8 @@ pub fn Spike3App() -> impl IntoElement {
                         })
                         .estimated_item_size(px(32.0))
                         .h(px(260.0))
-                        .element_ref(&palette_ref),
-                    )
+                        .element_ref(&palette_ref)
+                    })
                     .child(
                         view()
                             .flex_col()
