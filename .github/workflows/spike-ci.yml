@@ -403,9 +403,19 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME"
           unset XDG_CONFIG_HOME
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager)"; fi
+          if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager"; fi
+          if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager || true)"; fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "sdkmanager not found" >&2
+            exit 1
+          fi
           AVDMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
-          if [ ! -x "$AVDMANAGER" ]; then AVDMANAGER="$(command -v avdmanager)"; fi
+          if [ ! -x "$AVDMANAGER" ]; then AVDMANAGER="/usr/local/lib/android/sdk/cmdline-tools/latest/bin/avdmanager"; fi
+          if [ ! -x "$AVDMANAGER" ]; then AVDMANAGER="$(command -v avdmanager || true)"; fi
+          if [ -z "$AVDMANAGER" ] || [ ! -x "$AVDMANAGER" ]; then
+            echo "avdmanager not found" >&2
+            exit 1
+          fi
           EMULATOR="$(command -v emulator || true)"
           if [ -z "$EMULATOR" ]; then EMULATOR="$ANDROID_HOME/emulator/emulator"; fi
           if [ "${SDK_CACHE_HIT:-false}" != "true" ]; then
