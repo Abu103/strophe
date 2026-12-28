@@ -415,7 +415,7 @@ class MainActivity : Activity() {
         JSONObject(httpGet("/report?run=$runId")).optJSONArray("reports") ?: JSONArray()
 
     private fun slotResult(results: JSONObject, label: String): JSONObject =
-        results.getJSONObject("slots").getJSONObject(label)
+        results.optJSONObject("slots")?.optJSONObject(label) ?: JSONObject()
 
     private fun waitUntil(description: String, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + STEP_TIMEOUT_MS
