@@ -254,7 +254,11 @@ jobs:
             echo 'disk.dataPartition.size=2048M' >> "$AVD_CONFIG"
           fi
           # Permissions probe needs camera and microphone capture on the emulator.
-          if ! grep -q '^hw\.camera\.back=' "$AVD_CONFIG"; then echo 'hw.camera.back=virtualscene' >> "$AVD_CONFIG"; fi
+          if grep -q '^hw\.camera\.back=' "$AVD_CONFIG"; then
+            sed -i -E 's/^hw\.camera\.back=.*/hw.camera.back=virtualscene/' "$AVD_CONFIG"
+          else
+            echo 'hw.camera.back=virtualscene' >> "$AVD_CONFIG"
+          fi
           if ! grep -q '^hw\.audioInput=' "$AVD_CONFIG"; then echo 'hw.audioInput=yes' >> "$AVD_CONFIG"; fi
           grep -E '^(disk\.dataPartition\.size|hw\.camera\.back|hw\.audioInput)=' "$AVD_CONFIG"
           test -d "$ANDROID_AVD_HOME/spike2-api36.avd"
@@ -296,6 +300,16 @@ jobs:
           adb reverse tcp:8750 tcp:8750
           adb reverse tcp:8751 tcp:8751
           adb reverse --list
+
+      - name: Configure WebView fake media device for the localhost permission probe
+        run: |
+          set -euo pipefail
+          # Same idea as the Windows STROPHE_WEBVIEW_EXTRA_ARGS fake media flag:
+          # the probe page only talks to localhost; the WebChromeClient still
+          # decides each permission request per view.
+          adb shell 'echo "--use-fake-device-for-media-stream" > /data/local/tmp/webview-command-line'
+          adb shell chmod 644 /data/local/tmp/webview-command-line
+          adb shell cat /data/local/tmp/webview-command-line
 
       - name: Run Spike 2 fail-closed, isolation and restore phases
         run: |

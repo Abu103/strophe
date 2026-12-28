@@ -909,6 +909,13 @@ class MainActivity : Activity() {
             seen.containsAll(SLOT_LABELS)
         }
 
+        for (slot in listOf(slotA, slotB, slotDefault)) {
+            try {
+                slot.cookieManager.flush()
+            } catch (_: Throwable) {
+            }
+        }
+        Thread.sleep(1000)
         val results = getResults()
         val reports = getReports()
         val isolation = isolationSummary(results)
