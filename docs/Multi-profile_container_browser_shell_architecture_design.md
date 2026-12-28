@@ -93,7 +93,7 @@ Build the same rail and sheet twice, in Rust and in TSX, as release builds, on t
 | Cold start to first shell frame | Process killed each time, median of 20 | At most +10% and at most +150 ms |
 | Idle memory, no web view | 30 s after start: Android PSS, Windows private bytes, median of 5 | At most +10% and at most +15 MB |
 
-The percentage protects a fast baseline and the absolute cap protects a slow one. No web view, because the engine’s cost is the same in both and would hide the difference. These numbers are proposals, not measurements. Not checked: that a TSX interface can drive the Rust core in one app, which Spike 3 tries first. Until then the shell is pure Rust.
+The percentage protects a fast baseline and the absolute cap protects a slow one. No web view, because the engine’s cost is the same in both and would hide the difference. Spike 3 confirmed that a TSX interface can call the Rust core on Windows and Android (`tsx_called_rust=true`) and measured both lines. Windows meets cold start and idle memory; Android meets cold start but misses idle memory (+23.66%, +8.24 MB PSS, 34.83 MB Rust versus 43.07 MB TSX). Android `am start -W` TotalTime is the activity first-frame time, not the first content frame, so that cold-start figure is a launch-time measurement only. Verdict A is not met across both platforms, so the shell stays pure Rust NSH.
 
 ### Which form of B
 
@@ -125,6 +125,8 @@ The profile name also has to be passed down from the Rust WebView element (expec
 If Spike 0 shows that popups are needed, a window created through onCreateWindow is a third construction site and needs setProfile too.
 
 androidx.webkit goes under android.libraries, and Spike 2 must show that NSH’s Java builds against it. **Decision 8 approved a Windows patch only: confirm that the fork may patch Android too.**
+
+**Android runtime packaging (currently unverified in CI).** The prebuilt v0.11.0 Android `classes.dex` shipped by the release CLI does not contain the fork’s Java profile binding patches, so `nsh package --target android` packages the fork’s Rust core against a runtime that ignores the extra `profileName` field. Commit 3e158f1 adds a reproducible patched-runtime build path (`tools/build-android-runtime.sh`, which compiles the fork’s Android Java with patches 0001 to 0009 and merges androidx.webkit 1.12.1 into one `classes.dex`; `harness-spike4`; `spike4-ci`) and packages the runtime via `NSH_RUNTIME`; it also removes the `encode.rs` `profileName` strip workaround from `spike3-ci`. Automated verification of this path is pending because the GitHub Actions jobs for 3e158f1 could not start due to the account billing/spending limit. Do not treat the packaging gap as closed until `spike4-ci` and the updated `spike3-ci` run green on both platforms.
 
 Upstream closed per-web-view profiles as not planned ([issue 1388](https://github.com/longbridge/nsh/issues/1388)), so plan to carry all of this (fork rule in section 9).
 
@@ -225,9 +227,9 @@ NSH themes use shadcn-style token names but accept custom tokens. Emit both: MD3
 | Site pills, segmented buttons | nsh/base ToggleGroup |
 | Command palette, search | nsh/base Command and Combobox |
 | Dialogs | nsh/base Dialog and AlertDialog |
-| Bottom sheet, navigation bar | Custom (check for a ready one during Spike 3) |
+| Bottom sheet, navigation bar | nsh/base Sheet (`crates/nsh-base/src/sheet.rs`, overlays); ready sheet confirmed by Spike 3 |
 
-**Dynamic color.** Android 12+: take the system accent as seed (NSH exposes accentColor) or read the system tonal palettes over JNI. Older Android: a user-chosen seed. Windows: the system accent. Generate roles in Rust with a pinned port of Google’s color utilities. Runtime theme replacement is documented for TSX (setTheme); a Rust path is unconfirmed and is a Spike 3 criterion. Profile identity colors are independent of dynamic color so a wallpaper change never recolors a profile.
+**Dynamic color.** Android 12+: take the system accent as seed (NSH exposes accentColor) or read the system tonal palettes over JNI. Older Android: a user-chosen seed. Windows: the system accent. Generate roles in Rust with a pinned port of Google’s color utilities. Spike 3 confirmed the Rust runtime theme path: `nsh_base::Theme::from_json` -> `nsh_core::element::set_tokens` -> `nsh_base::theme()`; changing the seed from Rust rethemes the running app without a restart on Windows and Android, and the 2021 TonalSpot MD3 roles map cleanly onto shadcn token names in NSH theme JSON. Profile identity colors are independent of dynamic color so a wallpaper change never recolors a profile.
 
 ## 4. UX
 
