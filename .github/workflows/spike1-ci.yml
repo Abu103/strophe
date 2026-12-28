@@ -34,6 +34,29 @@ jobs:
           rustc --version
           cargo --version
 
+      - name: Record WebView2 Runtime version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path results/spike1 | Out-Null
+          $paths = @(
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+            'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+            'HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          )
+          $versions = @()
+          foreach ($path in $paths) {
+            if (Test-Path $path) {
+              $version = (Get-ItemProperty $path).pv
+              if ($version) { $versions += $version }
+            }
+          }
+          if ($versions.Count -eq 0) {
+            throw 'WebView2 Runtime missing on this runner'
+          }
+          $recorded = ($versions | Sort-Object -Unique) -join ', '
+          "WebView2RuntimeVersion=$recorded" | Tee-Object -FilePath results/spike1/webview2-version.txt
+
       - name: Cache Cargo registry and target
         id: cache-cargo
         uses: actions/cache@v4
