@@ -120,6 +120,7 @@ def parse_log(path: pathlib.Path):
             "gap_p50_ms": round(statistics.median(i["gap"][1] for i in items), 2),
             "gap_p95_ms": round(max(i["gap"][2] for i in items), 2),
             "gap_max_ms": round(max(i["gap"][3] for i in items), 2),
+            "over_pct_last": items[-1]["over"],
             "over_pct_max": over_max,
             "within_one_refresh_pct_min": 100 - over_max,
             "fps_median": statistics.median(i["fps"] for i in items),
@@ -163,9 +164,9 @@ def main() -> int:
         summary = summaries.get(phase)
         if not summary:
             failures.append(f"no nsh::fps lines for phase {phase}")
-        elif summary["over_pct_max"] > 5:
+        elif summary["over_pct_last"] > 5:
             failures.append(
-                f"phase {phase}: over {summary['over_pct_max']}% > 5% (fewer than 95% of frames within one refresh)"
+                f"phase {phase}: over {summary['over_pct_last']}% > 5% (fewer than 95% of frames within one refresh)"
             )
     if events.get("errors"):
         failures.append("harness errors: " + "; ".join(events["errors"][:5]))

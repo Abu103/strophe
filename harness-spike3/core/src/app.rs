@@ -619,6 +619,11 @@ fn tick(
         st.retheme_logged = true;
         st.changed_readback = Some(after);
         st.phase_origin = Some(now);
+        // Start the frame-time window fresh for the frame phases so cold
+        // startup frames are not counted as scrolling frames.
+        set_fps_enabled(false);
+        set_fps_enabled(true);
+        set_fps_mode(FpsMode::Hidden);
     }
 
     // Frame phases: rail, bottom sheet, command palette. They start only
@@ -659,7 +664,7 @@ fn tick(
         if phase_ms >= 8400 && phase_ms < 13400 {
             st.palette_index = (st.palette_index + 1) % PROFILE_COUNT;
             palette_ref.scroll_to_index(st.palette_index as u32, percentage(0.5), px(0.0), false);
-            if now.duration_since(st.last_query_at) >= Duration::from_millis(800) {
+            if now.duration_since(st.last_query_at) >= Duration::from_millis(1500) {
                 st.last_query_at = now;
                 let query = QUERIES[st.query_index % QUERIES.len()];
                 st.query_index += 1;

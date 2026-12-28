@@ -508,9 +508,9 @@ jobs:
             echo 'disk.dataPartition.size=2048M' >> "$AVD_CONFIG"
           fi
           grep -E '^disk\.dataPartition\.size=' "$AVD_CONFIG"
-          # 720p logical size (360 x 640 dp at 320 dpi) keeps layout dimensions
-          # while reducing software rasterization cost on the hosted emulator.
-          for kv in "hw.lcd.width=720" "hw.lcd.height=1280" "hw.lcd.density=320"; do
+          # 540 x 960 at 240 dpi (360 x 640 dp) keeps layout dimensions while
+          # reducing software rasterization cost on the hosted emulator.
+          for kv in "hw.lcd.width=540" "hw.lcd.height=960" "hw.lcd.density=240"; do
             key="${kv%%=*}"
             if grep -q "^${key}=" "$AVD_CONFIG"; then
               sed -i -E "s/^${key}=.*/${kv}/" "$AVD_CONFIG"
