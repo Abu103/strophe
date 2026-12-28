@@ -363,8 +363,12 @@ jobs:
           set -uo pipefail
           sudo swapoff /spike3-swapfile 2>/dev/null || true
           sudo rm -f /spike3-swapfile || true
-          rm -rf "$GITHUB_WORKSPACE/harness-spike3/target" "$HOME/.cargo" "$HOME/.gradle" "$HOME/.cache" "$HOME/.npm"
+          rm -rf "$GITHUB_WORKSPACE/harness-spike3/target" "$HOME/.cargo" "$HOME/.rustup" \
+            "$HOME/.strophe-nsh" "$HOME/.gradle" "$HOME/.cache" "$HOME/.npm"
           rm -rf "$HOME/android-sdk/.temp" "$HOME/android-sdk/.downloadIntermediates" || true
+          # The emulator needs more free space than the image leaves; the two
+          # extra preinstalled NDKs are unused (the build pins NDK 27).
+          sudo rm -rf /usr/local/lib/android/sdk/ndk/29.0.14206865 /usr/local/lib/android/sdk/ndk/30.0.16248370 || true
           free -h || true
           df -h "$HOME" || true
 
@@ -510,6 +514,8 @@ jobs:
           done
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
           adb shell getprop ro.build.version.sdk
+          adb shell settings put system screen_off_timeout 1800000 || true
+          adb shell svc power stayon true || true
           adb shell dumpsys webviewupdate | tee webviewupdate.txt
 
       - name: Install Spike 3 APKs
