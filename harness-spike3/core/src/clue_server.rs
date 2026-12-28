@@ -17,7 +17,12 @@ impl ClueServer {
             for stream in listener.incoming() {
                 match stream {
                     Ok(stream) => {
-                        let _ = handle(stream);
+                        // A browser may hold a speculative or parallel
+                        // connection open; serve each on its own thread so one
+                        // idle socket cannot block the next navigation.
+                        thread::spawn(move || {
+                            let _ = handle(stream);
+                        });
                     }
                     Err(_) => break,
                 }
@@ -38,11 +43,17 @@ impl ClueServer {
 }
 
 fn handle(mut stream: TcpStream) -> std::io::Result<()> {
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
     let mut buf = [0u8; 2048];
     let n = stream.read(&mut buf)?;
     let request = String::from_utf8_lossy(&buf[..n]);
     let first_line = request.lines().next().unwrap_or("");
     let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+    if path.starts_with("/favicon") {
+        let response = "HTTP/1.1 204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+        stream.write_all(response.as_bytes())?;
+        return stream.flush();
+    }
     let (title, heading) = if path.starts_with("/beta") {
         ("Clue Beta Page", "Beta profile page")
     } else {

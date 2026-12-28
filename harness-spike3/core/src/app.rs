@@ -366,9 +366,11 @@ pub fn Spike3App() -> impl IntoElement {
                                     .text_color(move || theme().muted_foreground),
                             ),
                     )
-                    .child(
-                        web_view(move || ui.clue_src.get())
-                            .profile_name("spike3-clue")
+                    .child({
+                        let clue_view = web_view(move || ui.clue_src.get());
+                        #[cfg(target_os = "windows")]
+                        let clue_view = clue_view.profile_name("spike3-clue");
+                        clue_view
                             .h(px(130.0))
                             .bg(move || theme().muted)
                             .on_navigation_state_change(move |nav: &WebNavigation| {
@@ -393,8 +395,8 @@ pub fn Spike3App() -> impl IntoElement {
                                 if let Ok(mut errors) = nav_errors.try_borrow_mut() {
                                     errors.push(message.to_owned());
                                 }
-                            }),
-                    )
+                            })
+                    })
                     .child(
                         sheet()
                             .open(move || Some(ui.sheet_open.get()))

@@ -231,6 +231,24 @@ jobs:
         shell: bash
         run: bash tools/setup-nsh.sh
 
+      - name: Align Android encode with the prebuilt v0.11.0 Android runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          path = Path("vendor/nsh/crates/nsh-platform-android/src/encode.rs")
+          text = path.read_text(encoding="utf-8")
+          needle = (
+              "            // The Android profile name; read when the view is made, fail closed.\n"
+              "            e.opt_string(w.profile_name.as_deref());\n"
+          )
+          if needle not in text:
+              raise SystemExit("expected Android profileName encode line not found")
+          path.write_text(text.replace(needle, "", 1), encoding="utf-8")
+          PY
+          ! grep -q 'profile_name.as_deref' vendor/nsh/crates/nsh-platform-android/src/encode.rs
+
       - name: Cache prebuilt NSH v0.11.0 CLI and Android runtime
         id: cache-nsh
         uses: actions/cache@v6
