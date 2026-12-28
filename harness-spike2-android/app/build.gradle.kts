@@ -37,7 +37,7 @@ android {
         getByName("main") {
             // Compile the patched NSH Android Java runtime (including WebBox,
             // WebDownloads, ProfileBinding and ProfilePermissions) from the fork.
-            java.srcDirs("src/main/java", "../vendor/nsh/crates/nsh-platform-android/java")
+            java.srcDirs("src/main/java", "../../vendor/nsh/crates/nsh-platform-android/java")
         }
     }
 }
