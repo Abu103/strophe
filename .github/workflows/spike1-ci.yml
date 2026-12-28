@@ -35,6 +35,7 @@ jobs:
           cargo --version
 
       - name: Cache Cargo registry and target
+        id: cache-cargo
         uses: actions/cache@v4
         with:
           path: |
@@ -55,6 +56,19 @@ jobs:
           set -euo pipefail
           cargo build --release --manifest-path harness-spike1-windows/Cargo.toml
           test -f harness-spike1-windows/target/release/spike1-harness-windows.exe
+
+      # actions/cache only saves after a job succeeds. Save the compiled
+      # dependencies here too, so a failed build or test run never throws
+      # away the expensive NSH compile.
+      - name: Save Cargo cache even if later steps fail
+        if: always() && steps.cache-cargo.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            harness-spike1-windows/target
+          key: spike1-cargo-${{ runner.os }}-${{ hashFiles('harness-spike1-windows/Cargo.toml', 'harness-spike1-windows/Cargo.lock', 'patches/nsh-v0.11.0/*.patch') }}
 
       - name: Run Spike 1 phases against the probe server
         shell: pwsh

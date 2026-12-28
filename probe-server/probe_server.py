@@ -48,6 +48,9 @@ STORES = (
     "cacheStorage",
     "serviceWorker",
 )
+# Stores a new window in the same profile must see. sessionStorage is per view
+# (and target=_blank with rel=noopener starts empty), so it is not graded here.
+POPUP_STORES = ("scriptCookie", "localStorage", "indexedDB", "cacheStorage")
 MAX_BODY_BYTES = 1024 * 1024
 
 
@@ -138,8 +141,10 @@ class ProbeState:
                 # Keep the value stable if the page reloads to become service-worker controlled.
                 return entry["value"]
             value = secrets.token_hex(12)
+            rs["event_seq"] = int(rs.get("event_seq", 0)) + 1
             entry["set"] = True
             entry["set_at"] = utcnow()
+            entry["set_seq"] = rs["event_seq"]
             entry["value"] = value
             entry["probe"] = None
             entry["probe_at"] = None
@@ -149,9 +154,11 @@ class ProbeState:
     def record_probe(self, run, slot, result):
         with self.lock:
             rs = self.ensure_run(run)
+            rs["event_seq"] = int(rs.get("event_seq", 0)) + 1
             entry = rs["slots"][slot]
             entry["probe"] = result
             entry["probe_at"] = utcnow()
+            entry["probe_order"] = rs["event_seq"]
             entry["probe_seq"] = int(entry.get("probe_seq", 0)) + 1
             self._persist()
 
@@ -250,7 +257,13 @@ def compute_verdict(run_id, state_obj):
     slots_in = snapshot["slots"]
     a_set = bool(slots_in["A"].get("set"))
     b_set = bool(slots_in["B"].get("set"))
-    b_set_at = slots_in["B"].get("set_at")
+    b_set_order = slots_in["B"].get("set_seq")
+    restored = any(
+        isinstance(report, dict)
+        and report.get("type") == "phase"
+        and (report.get("payload") or {}).get("phase") == "restore"
+        for report in snapshot.get("reports", [])
+    )
 
     for slot in SLOTS:
         entry = slots_in[slot]
@@ -284,6 +297,17 @@ def compute_verdict(run_id, state_obj):
                 if observed == "error":
                     add("store:%s:%s" % (slot, store), slot, store, "present+match", "error", False,
                         "probe error is a fail: %s" % err)
+                    continue
+                if store == "sessionStorage" and restored:
+                    # sessionStorage is per view: it must be present in the
+                    # first run (before the phase marker) and absent after the
+                    # harness is killed and relaunched. An error is still FAIL.
+                    if observed == "absent":
+                        add("store:%s:%s" % (slot, store), slot, store, "absent", "absent", True,
+                            "sessionStorage is per view; absent after relaunch is expected")
+                    else:
+                        add("store:%s:%s" % (slot, store), slot, store, "absent", observed, False,
+                            "sessionStorage should not survive relaunch in a new view")
                     continue
                 if observed == "absent":
                     add("store:%s:%s" % (slot, store), slot, store, "present+match", "absent", False,
@@ -321,9 +345,9 @@ def compute_verdict(run_id, state_obj):
     # A must still hold A's value after B is set and A is probed again.
     if b_set:
         a_entry = slots_in["A"]
-        a_probe_at = a_entry.get("probe_at")
+        a_probe_order = a_entry.get("probe_order")
         a_ok = None
-        if a_entry.get("probe") is not None and a_probe_at and b_set_at and a_probe_at > b_set_at:
+        if a_entry.get("probe") is not None and a_probe_order and b_set_order and a_probe_order > b_set_order:
             a_checks = [c for c in checks if c.get("slot") == "A" and c.get("graded") and c["name"].startswith("store:A:")]
             a_ok = bool(a_checks) and all(c["ok"] for c in a_checks)
             detail = "A probed after B was set; A keeps A's value" if a_ok else "A changed or failed after B was set"
@@ -349,7 +373,7 @@ def compute_verdict(run_id, state_obj):
         if entry.get("set"):
             expected_val = entry.get("value")
             mismatches = []
-            for store in ("scriptCookie", "localStorage", "sessionStorage", "indexedDB", "cacheStorage"):
+            for store in POPUP_STORES:
                 observed, value, err = _state_of(stores, store)
                 if observed != "present" or value != expected_val:
                     mismatches.append("%s=%s%s" % (store, observed, "" if not err else "(" + err + ")"))
@@ -358,7 +382,7 @@ def compute_verdict(run_id, state_obj):
                 "popup inherited slot values" if ok else "mismatches: " + ", ".join(mismatches))
         else:
             leaked = []
-            for store in ("scriptCookie", "localStorage", "sessionStorage", "indexedDB", "cacheStorage"):
+            for store in POPUP_STORES:
                 observed, _value, _err = _state_of(stores, store)
                 if observed != "absent":
                     leaked.append("%s=%s" % (store, observed))

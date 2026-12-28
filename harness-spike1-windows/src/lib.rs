@@ -227,6 +227,52 @@ fn http_get(port: u16, path: &str) -> Result<String, String> {
     Ok(body.to_owned())
 }
 
+fn http_post_json(port: u16, path: &str, body: &Value) -> Result<Value, String> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let payload = serde_json::to_string(body).map_err(|err| format!("request JSON encode failed: {err}"))?;
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        payload.len(),
+        payload
+    );
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))
+        .map_err(|err| format!("connect failed: {err}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|err| format!("request write failed: {err}"))?;
+    let mut buf = Vec::new();
+    stream
+        .read_to_end(&mut buf)
+        .map_err(|err| format!("response read failed: {err}"))?;
+    let text = String::from_utf8_lossy(&buf);
+    let (head, response_body) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "malformed HTTP response".to_owned())?;
+    let status_line = head.lines().next().unwrap_or("");
+    if !status_line.contains(" 200 ") {
+        return Err(format!("probe server returned {status_line}"));
+    }
+    serde_json::from_str(response_body).map_err(|err| format!("invalid response JSON: {err}"))
+}
+
+fn post_phase_marker(port: u16, run: &str, phase: &str) -> Result<(), String> {
+    let response = http_post_json(
+        port,
+        "/report",
+        &json!({
+            "type": "phase",
+            "run": run,
+            "payload": {"phase": phase},
+        }),
+    )?;
+    if response["ok"] != true {
+        return Err(format!("phase marker was not accepted: {response}"));
+    }
+    Ok(())
+}
+
 fn get_results(port: u16, run: &str) -> Result<Value, String> {
     let body = http_get(port, &format!("/results?run={run}"))?;
     serde_json::from_str(&body).map_err(|err| format!("invalid /results JSON: {err}"))
@@ -384,6 +430,7 @@ struct HarnessState {
     permission_b_outcome: Option<String>,
     permission_b_asked: bool,
     host_controls: Option<Value>,
+    restore_marked: bool,
 }
 
 impl HarnessState {
@@ -413,6 +460,7 @@ impl HarnessState {
             permission_b_outcome: None,
             permission_b_asked: false,
             host_controls: None,
+            restore_marked: false,
         }
     }
 
@@ -681,7 +729,17 @@ fn tick(state: &Rc<RefCell<HarnessState>>, signals: &Signals, refs: &[ElementRef
                         }
                         if !st.finished {
                             st.engine_value = Some(engine);
-                            st.advance(now);
+                            if st.cfg.phase == Phase::Restore && !st.restore_marked {
+                                match post_phase_marker(st.cfg.port, &st.cfg.run, "restore") {
+                                    Ok(()) => st.restore_marked = true,
+                                    Err(err) => st.fail(format!(
+                                        "cannot mark restore phase on the probe server: {err}"
+                                    )),
+                                }
+                            }
+                            if !st.finished {
+                                st.advance(now);
+                            }
                         }
                     }
                     Err(message) => st.fail(message),
@@ -703,12 +761,15 @@ fn tick(state: &Rc<RefCell<HarnessState>>, signals: &Signals, refs: &[ElementRef
                     3 => step_probe(&mut st, now, SLOT_B, &mut next_urls),
                     4 => step_probe(&mut st, now, SLOT_DEFAULT, &mut next_urls),
                     5 => step_probe(&mut st, now, SLOT_A, &mut next_urls),
-                    6 => step_set(&mut st, now, SLOT_B, &mut next_urls),
-                    7 => step_probe(&mut st, now, SLOT_B, &mut next_urls),
-                    8 => step_probe(&mut st, now, SLOT_A, &mut next_urls),
-                    9 => step_probe(&mut st, now, SLOT_DEFAULT, &mut next_urls),
-                    10 => step_bridge(&mut st, now, &mut next_urls),
-                    11 => step_cookie_names(&mut st, now),
+                    // Cookie names are read before B is set: A has the script
+                    // cookie, B and Default must report none for their own
+                    // profile cookie managers.
+                    6 => step_cookie_names(&mut st, now),
+                    7 => step_set(&mut st, now, SLOT_B, &mut next_urls),
+                    8 => step_probe(&mut st, now, SLOT_B, &mut next_urls),
+                    9 => step_probe(&mut st, now, SLOT_A, &mut next_urls),
+                    10 => step_probe(&mut st, now, SLOT_DEFAULT, &mut next_urls),
+                    11 => step_bridge(&mut st, now, &mut next_urls),
                     12 => step_permission_a(&mut st, now, &mut next_urls),
                     13 => step_permission_b(&mut st, now, &mut next_urls),
                     14 => step_popup(&mut st, now, &mut next_urls),
@@ -1356,7 +1417,15 @@ fn complete_phase_first(st: &mut HarnessState) {
     let permission_ok = st.permission_a_outcome.as_deref() == Some("granted")
         && st.permission_b_outcome.as_deref() == Some("denied")
         && st.permission_b_asked;
-    let overall = if cookie_ok && popup_ok && permission_ok {
+    let results = match get_results(st.cfg.port, &st.cfg.run) {
+        Ok(value) => value,
+        Err(err) => {
+            st.fail(format!("cannot fetch phase 1 probe verdict: {err}"));
+            return;
+        }
+    };
+    let server_ok = results["overall"] == "PASS" && results["positive_control"] == "PASS";
+    let overall = if cookie_ok && popup_ok && permission_ok && server_ok {
         "PASS"
     } else {
         "FAIL"
@@ -1373,10 +1442,15 @@ fn complete_phase_first(st: &mut HarnessState) {
         "overall": overall,
         "generated_at_unix": unix_now(),
         "engine": st.engine_value.clone(),
+        "probe_server_overall": results["overall"],
+        "positive_control": results["positive_control"],
+        "probe_errors": results["reasons"],
+        "server_verdict": results,
         "checks": {
             "cookie_names_ok": cookie_ok,
             "popup_opened_ok": popup_ok,
             "permission_prompt_ok": permission_ok,
+            "probe_server_ok": server_ok,
         },
         "cookie_names": st.cookie_names.clone(),
         "permission_prompt": {
@@ -1393,6 +1467,12 @@ fn complete_phase_first(st: &mut HarnessState) {
     });
     if let Err(err) = write_json(&st.cfg.out_path, &payload) {
         st.fail(format!("cannot write phase 1 output: {err}"));
+        return;
+    }
+    if overall != "PASS" {
+        log::error!("phase 1 verdict FAIL; not writing the ready file");
+        st.status = "phase 1 verdict FAIL".into();
+        st.finished = true;
         return;
     }
     let Some(ready_file) = st.cfg.ready_file.clone() else {
@@ -1672,6 +1752,9 @@ fn complete_restore(st: &mut HarnessState) {
     let downloads_ok = downloads["status"] == "PASS";
     let permission_ok = permission["status"] == "PASS";
     let popup_ok = popup["status"] == "PASS";
+    let host_controls_ok = st.host_controls.as_ref().is_some_and(|controls| {
+        controls["memory_target_normal"] == "ok" && controls["cookie_names_api"] == "ok"
+    });
     let server_ok = results["overall"] == "PASS" && probe_errors.is_empty();
 
     let overall = if isolation_ok
@@ -1680,6 +1763,7 @@ fn complete_restore(st: &mut HarnessState) {
         && downloads_ok
         && permission_ok
         && popup_ok
+        && host_controls_ok
         && server_ok
     {
         "PASS"

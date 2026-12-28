@@ -1,20 +1,26 @@
 diff --git a/crates/nsh-platform-windows/src/native/web.rs b/crates/nsh-platform-windows/src/native/web.rs
+index b074e0247..bddf64b82 100644
 --- a/crates/nsh-platform-windows/src/native/web.rs
 +++ b/crates/nsh-platform-windows/src/native/web.rs
-@@ -122,5 +122,6 @@
+@@ -121,6 +121,7 @@ use nsh_core::{
+ use webview2_com::{
      AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
      CallDevToolsProtocolMethodCompletedHandler,
 +    CoreWebView2EnvironmentOptions,
      CreateCoreWebView2CompositionControllerCompletedHandler,
      CreateCoreWebView2EnvironmentCompletedHandler, CursorChangedEventHandler,
      DownloadStartingEventHandler, FocusChangedEventHandler, GetCookiesCompletedHandler,
-@@ -176,4 +177,5 @@
+@@ -165,6 +166,7 @@ use webview2_com::{
+         ICoreWebView2CookieList, ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
          ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment,
          ICoreWebView2Environment2, ICoreWebView2Environment3, ICoreWebView2Environment10,
 +        ICoreWebView2EnvironmentOptions,
          ICoreWebView2ExecuteScriptCompletedHandler, ICoreWebView2NewWindowRequestedEventArgs,
          ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2Profile8,
-@@ -4880,5 +4897,21 @@
+         ICoreWebView2Settings2, ICoreWebView2Settings6,
+@@ -5255,7 +5257,23 @@ fn start_environment(folder: &str) {
+             Ok(())
+         }));
      // The URL schemes are registered now, for the browser process.
 -    let options = super::web_scheme::environment_options(folder);
 +    let mut options = super::web_scheme::environment_options(folder);
