@@ -110,10 +110,11 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            harness-spike3/target
-          key: spike3-cargo-${{ runner.os }}-rust-1.101.0-${{ hashFiles('md3/Cargo.toml', 'harness-spike3/**/Cargo.toml', 'patches/nsh-v0.11.0/*.patch') }}
+            harness-spike3/target/runner
+            harness-spike3/target/release
+          key: spike3-cargo-v2-${{ runner.os }}-rust-1.101.0-${{ hashFiles('md3/Cargo.toml', 'harness-spike3/**/Cargo.toml', 'patches/nsh-v0.11.0/*.patch') }}-${{ github.sha }}
           restore-keys: |
-            spike3-cargo-${{ runner.os }}-rust-1.101.0-
+            spike3-cargo-v2-${{ runner.os }}-rust-1.101.0-
 
       - name: Build Spike 3 full harness, Rust twin and TSX twin (Windows release)
         shell: pwsh
@@ -145,7 +146,7 @@ jobs:
           $env:SPIKE3_OUT = (Join-Path (Get-Location) 'results/spike3/windows-harness')
           $env:RUST_LOG = 'warn,nsh::fps=info,spike3=info'
           $exe = (Resolve-Path 'results/spike3/out-harness/Spike3Harness/Spike3Harness.exe').Path
-          $proc = Start-Process -FilePath $exe -WorkingDirectory (Get-Location).Path -PassThru -WindowStyle Hidden
+          $proc = Start-Process -FilePath $exe -WorkingDirectory (Get-Location).Path -PassThru
           $done = $false
           for ($i = 0; $i -lt 180; $i++) {
             if (Test-Path 'results/spike3/windows-harness/spike3-evidence.json') { $done = $true; break }
@@ -180,8 +181,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            harness-spike3/target
-          key: spike3-cargo-${{ runner.os }}-rust-1.101.0-${{ hashFiles('md3/Cargo.toml', 'harness-spike3/**/Cargo.toml', 'patches/nsh-v0.11.0/*.patch') }}
+            harness-spike3/target/runner
+            harness-spike3/target/release
+          key: spike3-cargo-v2-${{ runner.os }}-rust-1.101.0-${{ hashFiles('md3/Cargo.toml', 'harness-spike3/**/Cargo.toml', 'patches/nsh-v0.11.0/*.patch') }}-${{ github.sha }}
 
       - name: Upload Spike 3 Windows reports
         if: always()
@@ -266,51 +268,34 @@ jobs:
           path: ~/.strophe-nsh
           key: spike3-nsh-cli-v0.11.0-linux-x86_64-android
 
-      - name: Cache Android SDK, NDK and emulator image
-        id: cache-android-sdk
-        uses: actions/cache@v6
-        with:
-          path: ~/android-sdk
-          key: spike3-android-sdk-api35-build35-ndk27-api36-google_apis-x86_64-${{ runner.os }}-v1
-
-      - name: Install Android SDK packages (API 35, build-tools 35, NDK 27, emulator image)
-        env:
-          SDK_CACHE_HIT: ${{ steps.cache-android-sdk.outputs.cache-hit }}
+      - name: Prepare Android SDK build pieces (preinstalled API 35, build-tools 35, NDK 27)
         run: |
           set -euo pipefail
+          PREINSTALLED="/usr/local/lib/android/sdk"
           ANDROID_HOME="$HOME/android-sdk"
           export ANDROID_HOME
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export ANDROID_NDK_HOME="$PREINSTALLED/ndk/27.3.13750724"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
-          mkdir -p "$ANDROID_HOME"
-          if [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" ] && [ -d /usr/local/lib/android/sdk/cmdline-tools ]; then
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_NDK_ROOT" >> "$GITHUB_ENV"
+          mkdir -p "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" "$ANDROID_HOME/ndk"
+          if [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" ]; then
             mkdir -p "$ANDROID_HOME/cmdline-tools"
-            cp -a /usr/local/lib/android/sdk/cmdline-tools/. "$ANDROID_HOME/cmdline-tools/"
+            cp -a "$PREINSTALLED/cmdline-tools/." "$ANDROID_HOME/cmdline-tools/"
           fi
-          if [ "${SDK_CACHE_HIT:-false}" != "true" ]; then
-            SDKMANAGER="/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager"
-            if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager || true)"; fi
-            if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
-              echo "sdkmanager not found" >&2
-              exit 1
-            fi
-            yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
-            "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.3.13750724" "emulator" "system-images;android-36;google_apis;x86_64"
-          fi
+          # Reuse the runner image's Android build pieces instead of copying them.
+          if [ ! -e "$ANDROID_HOME/platform-tools" ]; then ln -s "$PREINSTALLED/platform-tools" "$ANDROID_HOME/platform-tools"; fi
+          if [ ! -e "$ANDROID_HOME/platforms/android-35" ]; then ln -s "$PREINSTALLED/platforms/android-35" "$ANDROID_HOME/platforms/android-35"; fi
+          if [ ! -e "$ANDROID_HOME/build-tools/35.0.0" ]; then ln -s "$PREINSTALLED/build-tools/35.0.0" "$ANDROID_HOME/build-tools/35.0.0"; fi
+          if [ ! -e "$ANDROID_HOME/ndk/27.3.13750724" ]; then ln -s "$PREINSTALLED/ndk/27.3.13750724" "$ANDROID_HOME/ndk/27.3.13750724"; fi
           test -x "$ANDROID_HOME/platform-tools/adb"
           test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2"
           test -d "$ANDROID_HOME/ndk/27.3.13750724"
-          test -x "$ANDROID_HOME/emulator/emulator"
-          test -d "$ANDROID_HOME/system-images/android-36/google_apis/x86_64"
           "$ANDROID_HOME/platform-tools/adb" version
-
-      - name: Save Android SDK cache even if later steps fail
-        if: always() && steps.cache-android-sdk.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ~/android-sdk
-          key: spike3-android-sdk-api35-build35-ndk27-api36-google_apis-x86_64-${{ runner.os }}-v1
 
       - name: Cache Cargo registry and target
         id: cache-cargo
@@ -319,10 +304,13 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            harness-spike3/target
-          key: spike3-cargo-${{ runner.os }}-rust-1.101.0-${{ hashFiles('md3/Cargo.toml', 'harness-spike3/**/Cargo.toml', 'patches/nsh-v0.11.0/*.patch') }}
+            harness-spike3/target/runner
+            harness-spike3/target/release
+            harness-spike3/target/x86_64-linux-android/runner
+            harness-spike3/target/x86_64-linux-android/release
+          key: spike3-cargo-v2-${{ runner.os }}-rust-1.101.0-${{ hashFiles('md3/Cargo.toml', 'harness-spike3/**/Cargo.toml', 'patches/nsh-v0.11.0/*.patch') }}-${{ github.sha }}
           restore-keys: |
-            spike3-cargo-${{ runner.os }}-rust-1.101.0-
+            spike3-cargo-v2-${{ runner.os }}-rust-1.101.0-
 
       - name: Build Spike 3 full harness, Rust twin and TSX twin APKs
         shell: bash
@@ -331,6 +319,15 @@ jobs:
           export ANDROID_HOME="${ANDROID_HOME:-$HOME/android-sdk}"
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
           export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/harness-spike3/target"
+          free -h || true
+          df -h "$HOME" || true
+          # Fat LTO linking needs headroom on the hosted runner; the swap file
+          # is removed before the emulator starts.
+          sudo fallocate -l 5G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=5120 status=none
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile >/dev/null
+          sudo swapon /swapfile
+          free -h || true
           nsh package harness-spike3/app --target android --abi x86_64 --name Spike3Harness --out results/spike3/apk-harness
           nsh package harness-spike3/rust-twin --target android --abi x86_64 --name Spike3RustTwin --out results/spike3/apk-rust-twin
           nsh package harness-spike3/tsx-twin --target android --abi x86_64 --name Spike3TsxTwin --out results/spike3/apk-tsx-twin
@@ -341,6 +338,7 @@ jobs:
             test -f "$apk"
             ls -lh "$apk"
           done
+          df -h "$HOME" || true
 
       - name: Save Cargo cache even if earlier steps failed
         if: always() && steps.cache-cargo.outputs.cache-hit != 'true'
@@ -349,8 +347,62 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            harness-spike3/target
-          key: spike3-cargo-${{ runner.os }}-rust-1.101.0-${{ hashFiles('md3/Cargo.toml', 'harness-spike3/**/Cargo.toml', 'patches/nsh-v0.11.0/*.patch') }}
+            harness-spike3/target/runner
+            harness-spike3/target/release
+            harness-spike3/target/x86_64-linux-android/runner
+            harness-spike3/target/x86_64-linux-android/release
+          key: spike3-cargo-v2-${{ runner.os }}-rust-1.101.0-${{ hashFiles('md3/Cargo.toml', 'harness-spike3/**/Cargo.toml', 'patches/nsh-v0.11.0/*.patch') }}-${{ github.sha }}
+
+      - name: Free runner disk and remove build swap
+        if: always()
+        run: |
+          set -uo pipefail
+          sudo swapoff /swapfile 2>/dev/null || true
+          sudo rm -f /swapfile || true
+          rm -rf "$GITHUB_WORKSPACE/harness-spike3/target" "$HOME/.cargo" "$HOME/.gradle" "$HOME/.cache" "$HOME/.npm"
+          rm -rf "$HOME/android-sdk/.temp" "$HOME/android-sdk/.downloadIntermediates" || true
+          free -h || true
+          df -h "$HOME" || true
+
+      - name: Cache Android emulator and system image
+        id: cache-android-sdk
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/android-sdk/emulator
+            ~/android-sdk/system-images
+          key: spike3-android-emulator-api36-google_apis-x86_64-${{ runner.os }}-v2
+
+      - name: Install Android emulator and system image
+        env:
+          SDK_CACHE_HIT: ${{ steps.cache-android-sdk.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          PREINSTALLED="/usr/local/lib/android/sdk"
+          ANDROID_HOME="$HOME/android-sdk"
+          export ANDROID_HOME
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          if [ "${SDK_CACHE_HIT:-false}" != "true" ] || [ ! -x "$ANDROID_HOME/emulator/emulator" ] || [ ! -d "$ANDROID_HOME/system-images/android-36/google_apis/x86_64" ]; then
+            SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+            if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$PREINSTALLED/cmdline-tools/latest/bin/sdkmanager"; fi
+            if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+              echo "sdkmanager not found" >&2
+              exit 1
+            fi
+            yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+            "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "emulator" "system-images;android-36;google_apis;x86_64"
+          fi
+          test -x "$ANDROID_HOME/emulator/emulator"
+          test -d "$ANDROID_HOME/system-images/android-36/google_apis/x86_64"
+
+      - name: Save Android emulator cache even if later steps fail
+        if: always() && steps.cache-android-sdk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/android-sdk/emulator
+            ~/android-sdk/system-images
+          key: spike3-android-emulator-api36-google_apis-x86_64-${{ runner.os }}-v2
 
       - name: Enable KVM
         run: |
@@ -361,8 +413,6 @@ jobs:
           ls -l /dev/kvm
 
       - name: Create and start Android emulator (newest MULTI_PROFILE WebView image)
-        env:
-          SDK_CACHE_HIT: ${{ steps.cache-android-sdk.outputs.cache-hit }}
         run: |
           set -euo pipefail
           set -x
@@ -435,7 +485,9 @@ jobs:
           test -d "$ANDROID_AVD_HOME/spike3-api36.avd"
           test -f "$ANDROID_AVD_HOME/spike3-api36.ini"
           # The emulator preflight requires 6 GiB * 1.2 free at the AVD
-          # directory; release build and SDK pieces no longer needed go first.
+          # directory; release build, swap and SDK pieces no longer needed go first.
+          sudo swapoff /swapfile 2>/dev/null || true
+          sudo rm -f /swapfile || true
           rm -rf "$GITHUB_WORKSPACE/harness-spike3/target" "$HOME/.cargo" "$HOME/.gradle" "$HOME/.cache" "$HOME/.npm"
           rm -rf "$ANDROID_HOME/platforms/android-35" "$ANDROID_HOME/build-tools/35.0.0" \
             "$ANDROID_HOME/ndk" "$ANDROID_HOME/cmdline-tools" \

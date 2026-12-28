@@ -97,7 +97,6 @@ def main() -> int:
     tsx_called_rust = (
         "SPIKE3_TWIN_READY" in logcat
         and "tsx_called_rust=true" in logcat
-        and "org.strophe.spike3.tsxtwin" not in ""  # marker logged by native module
     )
 
     cold_rust = rust["cold_start_ms"]["median"]

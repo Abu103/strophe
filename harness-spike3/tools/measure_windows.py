@@ -95,6 +95,7 @@ def measure_exe(exe: pathlib.Path, runs: int, idle_runs: int, idle_seconds: floa
         except FileNotFoundError:
             pass
         env = os.environ.copy()
+        env["RUST_LOG"] = "warn,spike3=info"
         env["SPIKE3_READY_FILE"] = str(ready)
         started = time.perf_counter()
         proc = subprocess.Popen([str(exe)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -117,6 +118,7 @@ def measure_exe(exe: pathlib.Path, runs: int, idle_runs: int, idle_seconds: floa
     idle: list[float] = []
     for i in range(idle_runs):
         env = os.environ.copy()
+        env["RUST_LOG"] = "warn,spike3=info"
         env.pop("SPIKE3_READY_FILE", None)
         proc = subprocess.Popen([str(exe)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
