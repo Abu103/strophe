@@ -4,6 +4,7 @@
 
 use nsh_core::prelude::*;
 
+/// MD3 token generator exported to TSX.
 #[module]
 pub struct Md3;
 

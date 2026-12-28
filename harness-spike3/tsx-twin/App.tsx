@@ -1,7 +1,7 @@
 // Strophe Spike 3 Verdict A TSX twin: a 10,000-profile rail and bottom sheet,
 // no web view. The Rust module `strophe/md3` generates the MD3 theme at load;
 // the TSX shell applies it with setTheme (the documented TSX runtime path).
-import { List, mount, requestAnimationFrame, setTheme, Text, token, View } from "nsh";
+import { List, mount, setTheme, Text, token, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { Sheet } from "nsh/base";
 import { Md3 } from "strophe/md3";
