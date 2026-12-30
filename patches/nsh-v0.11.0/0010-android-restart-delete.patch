@@ -16,7 +16,7 @@ index e1a1ffa..1ee6252 100644
          DevActivity.edgeToEdge(this);
          // Made again for a configuration change it does not take as it runs (an overlay changing its resources, such as
 diff --git a/crates/nsh-platform-android/java/com/longbridge/nsh/ProfileBinding.java b/crates/nsh-platform-android/java/com/longbridge/nsh/ProfileBinding.java
-index 1e1e283..294273a 100644
+index 1e1e283..274e8f1 100644
 --- a/crates/nsh-platform-android/java/com/longbridge/nsh/ProfileBinding.java
 +++ b/crates/nsh-platform-android/java/com/longbridge/nsh/ProfileBinding.java
 @@ -1,6 +1,8 @@
@@ -52,7 +52,7 @@ index 1e1e283..294273a 100644
  
      /** Result of a bind or read-back attempt. On failure webView is null. */
      public static final class Result {
-@@ -186,6 +197,195 @@ public final class ProfileBinding {
+@@ -186,6 +197,199 @@ public final class ProfileBinding {
          }
      }
  
@@ -208,7 +208,11 @@ index 1e1e283..294273a 100644
 +            for (String name : pending) {
 +                try {
 +                    if (names.contains(name)) {
-+                        ProfileStore.getInstance().deleteProfile(name);
++                        boolean deleted = ProfileStore.getInstance().deleteProfile(name);
++                        if (!deleted) {
++                            remaining.add(name);
++                            continue;
++                        }
 +                    }
 +                    processed.add(name);
 +                } catch (Throwable thrown) {
