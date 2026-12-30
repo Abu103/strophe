@@ -30,7 +30,8 @@ Workflow `.github/workflows/spike1-ci.yml`, job `windows-spike1`, on
    again, checks profile paths match phase 1, and checks downloads, popup and
    permission reports. Verdict `restore.json`.
 7. `tools/check_spike1_verdicts.py` fails the job unless all three verdicts are
-   `PASS`. Artifact: `spike1-windows-report`.
+   `PASS`. Artifacts: `spike1-windows-report` and the release harness exe
+   `spike1-harness-windows-exe`.
 
 The harness "Default" slot is a third named profile (`S1_<run>_Default`). The fork
 bans the engine `Default` profile name, so no view can bind to it. Record this in
@@ -39,8 +40,8 @@ bans the engine `Default` profile name, so no view can bind to it. Record this i
 ## 2. Owner-only measurements (not automated)
 
 Run on the owner Windows machine (10 1809 or later, WebView2 Runtime present).
-Use the CI artifact exe or build on a runner; do not compile locally. Start the
-probe server on 127.0.0.1:8750/8751 and set
+Download the CI artifact `spike1-harness-windows-exe` or build on a runner; do
+not compile locally. Start the probe server on 127.0.0.1:8750/8751 and set
 `STROPHE_WEBVIEW_EXTRA_ARGS=--use-fake-device-for-media-stream` for the
 permission check.
 

@@ -102,6 +102,13 @@ jobs:
           cargo build --release --manifest-path harness-spike1-windows/Cargo.toml
           test -f harness-spike1-windows/target/release/spike1-harness-windows.exe
 
+      - name: Upload Spike 1 Windows harness exe
+        uses: actions/upload-artifact@v7
+        with:
+          name: spike1-harness-windows-exe
+          path: harness-spike1-windows/target/release/spike1-harness-windows.exe
+          if-no-files-found: error
+
       # actions/cache only saves after a job succeeds. Save the compiled
       # dependencies here too, so a failed build or test run never throws
       # away the expensive NSH compile.
