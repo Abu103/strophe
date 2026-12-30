@@ -66,6 +66,9 @@ jobs:
             exit 1
           fi
           grep -q 'profile_name.as_deref' vendor/nsh/crates/nsh-platform-android/src/encode.rs
+          grep -q 'ProfileBinding.prepareProcess' vendor/nsh/crates/nsh-platform-android/java/com/longbridge/nsh/AppActivity.java
+          grep -q 'setDataDirectorySuffix' vendor/nsh/crates/nsh-platform-android/java/com/longbridge/nsh/ProfileBinding.java
+          grep -q 'queueProfileDelete' vendor/nsh/crates/nsh-platform-android/java/com/longbridge/nsh/ProfileBinding.java
 
       - name: Enable KVM
         run: |
@@ -301,7 +304,7 @@ jobs:
           adb reverse tcp:8751 tcp:8751
           adb reverse --list
 
-      - name: Run Spike 2 fail-closed, isolation and restore phases
+      - name: Run Spike 2 fail-closed, isolation, restore, queued-delete and restart-suffix phases
         run: |
           set -uo pipefail
           mkdir -p results/spike2
@@ -335,7 +338,7 @@ jobs:
           }
           adb logcat -c || true
           adb shell am force-stop org.strophe.spike2 || true
-          adb shell run-as org.strophe.spike2 rm -f files/verdict-fail-closed.json files/verdict-first.json files/verdict-restore.json files/phase1.ready || true
+          adb shell run-as org.strophe.spike2 rm -f files/verdict-fail-closed.json files/verdict-first.json files/verdict-restore.json files/phase1.ready files/verdict-queued-delete-queue.json files/verdict-queued-delete-apply.json files/verdict-restart-suffix-late.json files/verdict-restart-suffix-configure.json files/verdict-restart-suffix-set.json files/verdict-restart-suffix-probe.json || true
 
           echo "::group::fail-closed phase"
           adb shell am start -W -n org.strophe.spike2/.MainActivity --es phase fail-closed --es run "$run" --es origin "http://localhost:8750"
@@ -358,6 +361,44 @@ jobs:
           echo "::group::restore phase (kill and relaunch)"
           adb shell am start -W -n org.strophe.spike2/.MainActivity --es phase restore --es run "$run" --es origin "http://localhost:8750"
           wait_pull verdict-restore.json results/spike2/restore.json 180 || true
+          adb shell am force-stop org.strophe.spike2 || true
+          echo "::endgroup::"
+
+          echo "::group::queued delete phases"
+          adb shell am start -W -n org.strophe.spike2/.MainActivity --es phase queued-delete-queue --es run "$run" --es origin "http://localhost:8750"
+          wait_pull verdict-queued-delete-queue.json results/spike2/queued-delete-queue.json 120 || true
+          adb shell am force-stop org.strophe.spike2 || true
+          sleep 1
+          adb shell am start -W -n org.strophe.spike2/.MainActivity --es phase queued-delete-apply --es run "$run" --es origin "http://localhost:8750"
+          wait_pull verdict-queued-delete-apply.json results/spike2/queued-delete-apply.json 120 || true
+          adb shell am force-stop org.strophe.spike2 || true
+          sleep 1
+          echo "::endgroup::"
+
+          echo "::group::restart suffix phases"
+          suffix_base="${run#ciandroid}"
+          suffix_a="a${suffix_base}"
+          suffix_b="b${suffix_base}"
+          adb shell am start -W -n org.strophe.spike2/.MainActivity --es phase restart-suffix-late --es run "$run" --es origin "http://localhost:8750"
+          wait_pull verdict-restart-suffix-late.json results/spike2/restart-suffix-late.json 120 || true
+          adb shell am force-stop org.strophe.spike2 || true
+          sleep 1
+          adb shell am start -W -n org.strophe.spike2/.MainActivity --es phase restart-suffix-configure --es run "$run" --es origin "http://localhost:8750" --es suffix "$suffix_a"
+          wait_pull verdict-restart-suffix-configure.json results/spike2/restart-suffix-configure.json 120 || true
+          adb shell am force-stop org.strophe.spike2 || true
+          sleep 1
+          adb shell am start -W -n org.strophe.spike2/.MainActivity --es phase restart-suffix-set --es run "$run" --es origin "http://localhost:8750"
+          wait_pull verdict-restart-suffix-set.json results/spike2/restart-suffix-set.json 120 || true
+          adb shell am force-stop org.strophe.spike2 || true
+          sleep 1
+          adb shell run-as org.strophe.spike2 rm -f files/verdict-restart-suffix-probe.json || true
+          adb shell am start -W -n org.strophe.spike2/.MainActivity --es phase restart-suffix-probe --es run "$run" --es origin "http://localhost:8750" --es expect present --es nextSuffix "$suffix_b"
+          wait_pull verdict-restart-suffix-probe.json results/spike2/restart-suffix-probe-present.json 120 || true
+          adb shell am force-stop org.strophe.spike2 || true
+          sleep 1
+          adb shell run-as org.strophe.spike2 rm -f files/verdict-restart-suffix-probe.json || true
+          adb shell am start -W -n org.strophe.spike2/.MainActivity --es phase restart-suffix-probe --es run "$run" --es origin "http://localhost:8750" --es expect absent
+          wait_pull verdict-restart-suffix-probe.json results/spike2/restart-suffix-probe-absent.json 120 || true
           adb shell am force-stop org.strophe.spike2 || true
           echo "::endgroup::"
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the patched NSH v0.11.0 Android Java runtime (classes.dex) from the
-# pinned fork sources in vendor/nsh, with patches 0001 to 0009 applied.
+# pinned fork sources in vendor/nsh, with patches 0001 to 0010 applied.
 # Mirrors crates/xtask/src/android.rs java(): javac --release 17, jar, d8.
 # androidx.webkit 1.12.1 classes are merged into the same dex because the
 # fork's ProfileBinding.java uses androidx.webkit at run time. The output
@@ -69,6 +69,18 @@ if ! grep -q 'profile_name.as_deref' "$VENDOR/crates/nsh-platform-android/src/en
   echo "patched encode.rs does not encode profile_name: run tools/setup-nsh.sh first" >&2
   exit 1
 fi
+if ! grep -q 'prepareProcess' "$VENDOR/crates/nsh-platform-android/java/com/longbridge/nsh/AppActivity.java"; then
+  echo "patched AppActivity.java does not call ProfileBinding.prepareProcess" >&2
+  exit 1
+fi
+if ! grep -q 'setDataDirectorySuffix' "$VENDOR/crates/nsh-platform-android/java/com/longbridge/nsh/ProfileBinding.java"; then
+  echo "patched ProfileBinding.java does not expose the restart-mode suffix" >&2
+  exit 1
+fi
+if ! grep -q 'processPendingProfileDeletes' "$VENDOR/crates/nsh-platform-android/java/com/longbridge/nsh/ProfileBinding.java"; then
+  echo "patched ProfileBinding.java does not drain queued deletes" >&2
+  exit 1
+fi
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -102,6 +114,10 @@ unzip -p "$WORK/runtime-classes.jar" com/longbridge/nsh/WebBox.class > "$WORK/We
 grep -aq 'ProfileBinding' "$WORK/WebBox.class"
 unzip -p "$WORK/runtime-classes.jar" com/longbridge/nsh/ProfileBinding.class > "$WORK/ProfileBinding.class"
 grep -aq 'read-back mismatch' "$WORK/ProfileBinding.class"
+grep -aq 'setDataDirectorySuffix' "$WORK/ProfileBinding.class"
+grep -aq 'queueProfileDelete' "$WORK/ProfileBinding.class"
+unzip -p "$WORK/runtime-classes.jar" com/longbridge/nsh/AppActivity.class > "$WORK/AppActivity.class"
+grep -aq 'prepareProcess' "$WORK/AppActivity.class"
 
 # One classes.dex: the runtime classes followed by androidx.webkit classes.
 # Package runtime code assumes one runtime dex when app libraries are used.

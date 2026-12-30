@@ -1,0 +1,250 @@
+diff --git a/crates/nsh-platform-android/java/com/longbridge/nsh/AppActivity.java b/crates/nsh-platform-android/java/com/longbridge/nsh/AppActivity.java
+index e1a1ffa..1ee6252 100644
+--- a/crates/nsh-platform-android/java/com/longbridge/nsh/AppActivity.java
++++ b/crates/nsh-platform-android/java/com/longbridge/nsh/AppActivity.java
+@@ -34,6 +34,12 @@ public final class AppActivity extends Activity {
+     @Override
+     protected void onCreate(Bundle state) {
+         super.onCreate(state);
++        // Restart-mode suffix and queued deletes must run before any WebView
++        // exists in this process. A suffix failure fails closed.
++        String startupError = ProfileBinding.prepareProcess(this);
++        if (startupError != null) {
++            throw new IllegalStateException("profile startup failed: " + startupError);
++        }
+         Intent intent = getIntent();
+         DevActivity.edgeToEdge(this);
+         // Made again for a configuration change it does not take as it runs (an overlay changing its resources, such as
+diff --git a/crates/nsh-platform-android/java/com/longbridge/nsh/ProfileBinding.java b/crates/nsh-platform-android/java/com/longbridge/nsh/ProfileBinding.java
+index 1e1e283..294273a 100644
+--- a/crates/nsh-platform-android/java/com/longbridge/nsh/ProfileBinding.java
++++ b/crates/nsh-platform-android/java/com/longbridge/nsh/ProfileBinding.java
+@@ -1,6 +1,8 @@
+ package com.longbridge.nsh;
+ 
+ import android.content.Context;
++import android.content.SharedPreferences;
++import android.os.Build;
+ import android.webkit.CookieManager;
+ import android.webkit.GeolocationPermissions;
+ import android.webkit.ServiceWorkerController;
+@@ -11,7 +13,9 @@ import androidx.webkit.ProfileStore;
+ import androidx.webkit.WebViewCompat;
+ import androidx.webkit.WebViewFeature;
+ import java.util.ArrayList;
++import java.util.LinkedHashSet;
+ import java.util.List;
++import java.util.Set;
+ 
+ /**
+  * Binds an Android WebView to a named engine profile at construction.
+@@ -24,6 +28,13 @@ import java.util.List;
+ public final class ProfileBinding {
+     public static final String DEFAULT_PROFILE_NAME = "Default";
+     private static final String TAG = "StropheProfileBinding";
++    private static final String STARTUP_PREFS = "nsh_profile_startup";
++    private static final String SUFFIX_KEY = "data_directory_suffix";
++    private static final String DELETE_PREFS = "nsh_profile_deletes";
++    private static final String PENDING_DELETES_KEY = "pending";
++    private static boolean dataDirectorySuffixApplied = false;
++    private static String appliedDataDirectorySuffix = null;
++    private static List<String> lastProcessedDeletes = new ArrayList<>();
+ 
+     /** Result of a bind or read-back attempt. On failure webView is null. */
+     public static final class Result {
+@@ -186,6 +197,195 @@ public final class ProfileBinding {
+         }
+     }
+ 
++    /** Returns null when the restart-mode data directory suffix is acceptable. */
++    public static String validateDataDirectorySuffix(String suffix) {
++        if (Build.VERSION.SDK_INT < 28) {
++            return "data directory suffix requires API 28";
++        }
++        if (suffix == null) {
++            return "dataDirectorySuffix is required";
++        }
++        if (suffix.isEmpty()) {
++            return "dataDirectorySuffix is empty";
++        }
++        if (suffix.length() > 64) {
++            return "dataDirectorySuffix is too long";
++        }
++        for (int i = 0; i < suffix.length(); i++) {
++            char c = suffix.charAt(i);
++            boolean allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
++                    || (c >= '0' && c <= '9') || c == '_' || c == '-';
++            if (!allowed) {
++                return "dataDirectorySuffix has invalid characters";
++            }
++        }
++        return null;
++    }
++
++    /**
++     * Applies the restart-mode WebView data directory suffix once per process.
++     * Must run before any WebView or CookieManager use; a second call with a
++     * different suffix fails closed instead of changing storage underneath.
++     */
++    public static String applyDataDirectorySuffix(String suffix) {
++        String invalid = validateDataDirectorySuffix(suffix);
++        if (invalid != null) {
++            return invalid;
++        }
++        if (dataDirectorySuffixApplied) {
++            if (suffix.equals(appliedDataDirectorySuffix)) {
++                return null;
++            }
++            return "data directory suffix already applied as " + appliedDataDirectorySuffix;
++        }
++        try {
++            WebView.setDataDirectorySuffix(suffix);
++            dataDirectorySuffixApplied = true;
++            appliedDataDirectorySuffix = suffix;
++            return null;
++        } catch (Throwable thrown) {
++            return "data directory suffix failed: " + messageOf(thrown);
++        }
++    }
++
++    /** The restart-mode suffix applied in this process, or null when none was applied. */
++    public static String appliedDataDirectorySuffix() {
++        return appliedDataDirectorySuffix;
++    }
++
++    /** Stores the suffix the next process start must apply before any WebView use. */
++    public static String setRestartModeSuffix(Context context, String suffix) {
++        String invalid = validateDataDirectorySuffix(suffix);
++        if (invalid != null) {
++            return invalid;
++        }
++        try {
++            SharedPreferences prefs = context.getApplicationContext()
++                    .getSharedPreferences(STARTUP_PREFS, Context.MODE_PRIVATE);
++            if (!prefs.edit().putString(SUFFIX_KEY, suffix).commit()) {
++                return "could not persist restart-mode suffix";
++            }
++            return null;
++        } catch (Throwable thrown) {
++            return "could not persist restart-mode suffix: " + messageOf(thrown);
++        }
++    }
++
++    /** Clears the stored restart-mode suffix for the next process start. */
++    public static String clearRestartModeSuffix(Context context) {
++        try {
++            SharedPreferences prefs = context.getApplicationContext()
++                    .getSharedPreferences(STARTUP_PREFS, Context.MODE_PRIVATE);
++            if (!prefs.edit().remove(SUFFIX_KEY).commit()) {
++                return "could not clear restart-mode suffix";
++            }
++            return null;
++        } catch (Throwable thrown) {
++            return "could not clear restart-mode suffix: " + messageOf(thrown);
++        }
++    }
++
++    /** The stored restart-mode suffix that the next process start will apply. */
++    public static String configuredRestartModeSuffix(Context context) {
++        try {
++            return context.getApplicationContext()
++                    .getSharedPreferences(STARTUP_PREFS, Context.MODE_PRIVATE)
++                    .getString(SUFFIX_KEY, null);
++        } catch (Throwable thrown) {
++            return null;
++        }
++    }
++
++    /** Queues a profile for deletion at the next process start before any WebView loads. */
++    public static String queueProfileDelete(Context context, String profileName) {
++        String invalid = validateProfileName(profileName);
++        if (invalid != null) {
++            return invalid;
++        }
++        try {
++            SharedPreferences prefs = context.getApplicationContext()
++                    .getSharedPreferences(DELETE_PREFS, Context.MODE_PRIVATE);
++            Set<String> pending = new LinkedHashSet<>(
++                    prefs.getStringSet(PENDING_DELETES_KEY, new LinkedHashSet<String>()));
++            if (!pending.add(profileName)) {
++                return null;
++            }
++            if (!prefs.edit().putStringSet(PENDING_DELETES_KEY, pending).commit()) {
++                return "could not persist pending profile delete";
++            }
++            return null;
++        } catch (Throwable thrown) {
++            return "could not queue profile delete: " + messageOf(thrown);
++        }
++    }
++
++    /** Profile names waiting for deletion at the next process start. */
++    public static List<String> pendingProfileDeletes(Context context) {
++        try {
++            SharedPreferences prefs = context.getApplicationContext()
++                    .getSharedPreferences(DELETE_PREFS, Context.MODE_PRIVATE);
++            return new ArrayList<>(prefs.getStringSet(PENDING_DELETES_KEY, new LinkedHashSet<String>()));
++        } catch (Throwable thrown) {
++            return new ArrayList<>();
++        }
++    }
++
++    /**
++     * Deletes queued profiles now. Call only before any WebView is created in
++     * this process; names still in use stay queued for a later start.
++     */
++    public static List<String> processPendingProfileDeletes(Context context) {
++        List<String> processed = new ArrayList<>();
++        try {
++            SharedPreferences prefs = context.getApplicationContext()
++                    .getSharedPreferences(DELETE_PREFS, Context.MODE_PRIVATE);
++            Set<String> pending = new LinkedHashSet<>(
++                    prefs.getStringSet(PENDING_DELETES_KEY, new LinkedHashSet<String>()));
++            if (pending.isEmpty()) {
++                return processed;
++            }
++            List<String> names = new ArrayList<>(ProfileStore.getInstance().getAllProfileNames());
++            Set<String> remaining = new LinkedHashSet<>();
++            for (String name : pending) {
++                try {
++                    if (names.contains(name)) {
++                        ProfileStore.getInstance().deleteProfile(name);
++                    }
++                    processed.add(name);
++                } catch (Throwable thrown) {
++                    remaining.add(name);
++                }
++            }
++            prefs.edit().putStringSet(PENDING_DELETES_KEY, remaining).commit();
++        } catch (Throwable ignored) {
++            // Keep the queue for the next start if prefs or store is unavailable.
++        }
++        return processed;
++    }
++
++    /**
++     * Startup hook for packaged NSH apps. Applies a stored restart-mode suffix
++     * before any WebView is made, then drains queued profile deletes. Returns
++     * null on success or an error that the caller must treat as fail closed.
++     */
++    public static String prepareProcess(Context context) {
++        lastProcessedDeletes = new ArrayList<>();
++        String suffix = configuredRestartModeSuffix(context);
++        if (suffix != null) {
++            String error = applyDataDirectorySuffix(suffix);
++            if (error != null) {
++                return error;
++            }
++        }
++        lastProcessedDeletes = processPendingProfileDeletes(context);
++        return null;
++    }
++
++    /** Queued profile names actually processed by the last prepareProcess call. */
++    public static List<String> lastProcessedDeletes() {
++        return new ArrayList<>(lastProcessedDeletes);
++    }
++
+     public static String messageOf(Throwable thrown) {
+         String message = thrown.getMessage();
+         return thrown.getClass().getSimpleName() + (message == null ? "" : ": " + message);

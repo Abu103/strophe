@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Fail unless every Spike 2 Android harness verdict is PASS.
 
-Reads fail-closed.json, phase1.json and restore.json from the given folder
-(default results/spike2) and prints a short JSON summary. Any missing file,
-invalid JSON, FAIL verdict, read-back mismatch, failed check or probe error
-fails the run closed.
+Reads fail-closed.json, phase1.json, restore.json, the queued-delete verdicts
+and the restart-suffix verdicts from the given folder (default results/spike2)
+and prints a short JSON summary. Any missing file, invalid JSON, FAIL verdict,
+read-back mismatch, failed check or probe error fails the run closed.
 """
 
 from __future__ import annotations
@@ -33,6 +33,15 @@ def check_true(obj, keys, errors, prefix=""):
     for key in keys:
         if obj.get(key) is not True:
             errors.append("%s%s is not true (%r)" % (prefix, key, obj.get(key)))
+
+
+def check_false(obj, keys, errors, prefix=""):
+    if not isinstance(obj, dict):
+        errors.append("%s is not an object" % (prefix or "checks"))
+        return
+    for key in keys:
+        if obj.get(key) is not False:
+            errors.append("%s%s is not false (%r)" % (prefix, key, obj.get(key)))
 
 
 def engine_ok(engine, errors, prefix):
@@ -68,7 +77,18 @@ def probe_errors_empty(item, errors, prefix):
 
 def main() -> int:
     folder = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "results/spike2")
-    names = ("fail-closed.json", "phase1.json", "restore.json")
+    names = (
+        "fail-closed.json",
+        "phase1.json",
+        "restore.json",
+        "queued-delete-queue.json",
+        "queued-delete-apply.json",
+        "restart-suffix-late.json",
+        "restart-suffix-configure.json",
+        "restart-suffix-set.json",
+        "restart-suffix-probe-present.json",
+        "restart-suffix-probe-absent.json",
+    )
     data = {name: load(folder, name) for name in names}
     errors = []
     summary = {}
@@ -87,6 +107,13 @@ def main() -> int:
     fail_closed = data["fail-closed.json"] or {}
     phase1 = data["phase1.json"] or {}
     restore = data["restore.json"] or {}
+    queued_queue = data["queued-delete-queue.json"] or {}
+    queued_apply = data["queued-delete-apply.json"] or {}
+    suffix_late = data["restart-suffix-late.json"] or {}
+    suffix_configure = data["restart-suffix-configure.json"] or {}
+    suffix_set = data["restart-suffix-set.json"] or {}
+    suffix_present = data["restart-suffix-probe-present.json"] or {}
+    suffix_absent = data["restart-suffix-probe-absent.json"] or {}
 
     check_true(
         fail_closed.get("checks") or {},
@@ -177,11 +204,91 @@ def main() -> int:
         if bridge.get("ok") is not True:
             errors.append("%s bridge is not PASS" % label)
 
+    check_true(
+        queued_queue.get("checks") or {},
+        [
+            "bound_readback_ok",
+            "token_written",
+            "queued_contains_profile",
+            "profile_still_listed_before_restart",
+        ],
+        errors,
+        "queued-delete-queue.checks.",
+    )
+    check_true(
+        queued_apply.get("checks") or {},
+        [
+            "processed_contains_profile",
+            "profile_absent_after_restart",
+            "pending_queue_empty",
+        ],
+        errors,
+        "queued-delete-apply.checks.",
+    )
+    check_true(
+        suffix_late.get("checks") or {},
+        ["webview_created_before_suffix", "late_suffix_rejected"],
+        errors,
+        "restart-suffix-late.checks.",
+    )
+    check_true(
+        suffix_configure.get("checks") or {},
+        ["suffix_persisted"],
+        errors,
+        "restart-suffix-configure.checks.",
+    )
+    check_true(
+        suffix_set.get("checks") or {},
+        ["suffix_applied", "token_written"],
+        errors,
+        "restart-suffix-set.checks.",
+    )
+    check_true(
+        suffix_present.get("checks") or {},
+        [
+            "suffix_applied",
+            "expect_present",
+            "cookie_present",
+            "local_storage_present",
+            "matches_expected",
+            "next_suffix_stored",
+        ],
+        errors,
+        "restart-suffix-probe-present.checks.",
+    )
+    if suffix_present.get("expect") != "present":
+        errors.append("restart-suffix-probe-present expect=%r" % suffix_present.get("expect"))
+    check_true(
+        suffix_absent.get("checks") or {},
+        ["suffix_applied", "matches_expected", "suffix_cleared"],
+        errors,
+        "restart-suffix-probe-absent.checks.",
+    )
+    check_false(
+        suffix_absent.get("checks") or {},
+        ["expect_present", "cookie_present", "local_storage_present"],
+        errors,
+        "restart-suffix-probe-absent.checks.",
+    )
+    if suffix_absent.get("expect") != "absent":
+        errors.append("restart-suffix-probe-absent expect=%r" % suffix_absent.get("expect"))
+
     checks = {
         "verdicts": summary,
         "fail_closed": fail_closed.get("checks") or {},
         "phase1_checks": phase1.get("checks") or {},
         "restore_checks": restore.get("checks") or {},
+        "queued_delete": {
+            "queue": queued_queue.get("checks") or {},
+            "apply": queued_apply.get("checks") or {},
+        },
+        "restart_suffix": {
+            "late": suffix_late.get("checks") or {},
+            "configure": suffix_configure.get("checks") or {},
+            "set": suffix_set.get("checks") or {},
+            "present": suffix_present.get("checks") or {},
+            "absent": suffix_absent.get("checks") or {},
+        },
         "phase1_engine": phase1.get("engine") or {},
         "restore_engine": restore.get("engine") or {},
         "errors": errors,

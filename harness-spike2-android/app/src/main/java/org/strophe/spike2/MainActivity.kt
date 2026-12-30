@@ -80,7 +80,14 @@ class MainActivity : Activity() {
         phase = intent?.getStringExtra("phase") ?: "first"
         runId = intent?.getStringExtra("run") ?: ""
         origin = intent?.getStringExtra("origin") ?: DEFAULT_ORIGIN
+        // Restart-mode suffix and queued deletes run before any WebView in this
+        // process. Failure here fails closed.
+        val startupError = ProfileBinding.prepareProcess(applicationContext)
         buildUi()
+        if (startupError != null) {
+            writeFailure(phase, "profile startup failed: $startupError")
+            return
+        }
         if (runId.isEmpty() || !Regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$").matches(runId)) {
             writeFailure(phase, "invalid or missing run id")
             return
@@ -95,6 +102,12 @@ class MainActivity : Activity() {
                     "fail-closed" -> runFailClosed()
                     "first" -> runFirst()
                     "restore" -> runRestore()
+                    "queued-delete-queue" -> runQueuedDeleteQueue()
+                    "queued-delete-apply" -> runQueuedDeleteApply()
+                    "restart-suffix-late" -> runRestartSuffixLate()
+                    "restart-suffix-configure" -> runRestartSuffixConfigure()
+                    "restart-suffix-set" -> runRestartSuffixSet()
+                    "restart-suffix-probe" -> runRestartSuffixProbe()
                     else -> writeFailure(phase, "unknown phase: $phase")
                 }
             } catch (t: Throwable) {
@@ -1059,6 +1072,295 @@ class MainActivity : Activity() {
         writeVerdict("restore", verdict)
         setStatus("restore verdict ${verdict.optString("overall")}")
     }
+
+    private fun configureDataView(view: WebView) {
+        val settings = view.settings
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        settings.cacheMode = WebSettings.LOAD_DEFAULT
+        CookieManager.getInstance().setAcceptCookie(true)
+    }
+
+    private fun loadAndWait(view: WebView, url: String) {
+        val latch = CountDownLatch(1)
+        onMain {
+            view.webViewClient = object : WebViewClient() {
+                override fun onPageFinished(v: WebView?, u: String?) {
+                    latch.countDown()
+                }
+
+                override fun onReceivedError(v: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                    if (request?.isForMainFrame == true) latch.countDown()
+                }
+            }
+            view.loadUrl(url)
+        }
+        if (!latch.await(30, TimeUnit.SECONDS)) {
+            throw IllegalStateException("timed out loading $url")
+        }
+    }
+
+    private fun evaluateString(view: WebView, script: String): String {
+        val latch = CountDownLatch(1)
+        var result = ""
+        onMain {
+            view.evaluateJavascript(script) { value ->
+                result = value ?: ""
+                latch.countDown()
+            }
+        }
+        if (!latch.await(20, TimeUnit.SECONDS)) {
+            throw IllegalStateException("timed out evaluating script")
+        }
+        return result
+    }
+
+    private fun evaluateJson(view: WebView, script: String): JSONObject {
+        val raw = evaluateString(view, script)
+        val decoded = try {
+            org.json.JSONTokener(raw).nextValue() as? String ?: raw
+        } catch (_: Throwable) {
+            raw
+        }
+        return JSONObject(decoded)
+    }
+
+    private fun runQueuedDeleteQueue() {
+        setStatus("queued-delete-queue: writing data, then queueing delete")
+        val profileName = "S2_${runId}_Queued"
+        val result = onMain { ProfileBinding.createBoundWebView(this, profileName) }
+        if (!result.ok || result.webView == null) {
+            throw IllegalStateException("queued profile bind failed closed: ${result.error}")
+        }
+        val view = result.webView!!
+        val checks = JSONObject()
+        try {
+            val readBack = onMain { ProfileBinding.readBackProfileName(view) }
+            checks.put("bound_readback_ok", readBack == profileName)
+            onMain { configureDataView(view) }
+            loadAndWait(view, "$origin/")
+            val key = "strophe_delete_$runId"
+            val value = runId
+            val script = "(function(){var k='${key}';var v='${value}';" +
+                "document.cookie=k+'='+v+'; path=/';localStorage.setItem(k,v);" +
+                "return JSON.stringify({cookie_ok:document.cookie.indexOf(k+'='+v)>=0,local_value:localStorage.getItem(k)||''});})()"
+            val set = evaluateJson(view, script)
+            val written = set.optBoolean("cookie_ok", false) && set.optString("local_value", "") == value
+            checks.put("token_written", written)
+            onMain { view.loadUrl("about:blank") }
+            Thread.sleep(1200)
+            try {
+                onMain { ProfileBinding.cookieManager(view).flush() }
+            } catch (_: Throwable) {
+            }
+            Thread.sleep(300)
+        } finally {
+            onMain {
+                try {
+                    view.stopLoading()
+                    view.destroy()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        val queueError = onMain { ProfileBinding.queueProfileDelete(applicationContext, profileName) }
+        val pending = ProfileBinding.pendingProfileDeletes(applicationContext)
+        val names = onMain { ProfileBinding.profileNames() }
+        checks.put("queued_contains_profile", queueError == null && pending.contains(profileName))
+        checks.put("profile_still_listed_before_restart", names.contains(profileName))
+        val ok = listOf("bound_readback_ok", "token_written", "queued_contains_profile", "profile_still_listed_before_restart")
+            .all { checks.optBoolean(it, false) }
+        val verdict = baseVerdict("queued-delete-queue")
+            .put("overall", if (ok) "PASS" else "FAIL")
+            .put("profile_name", profileName)
+            .put("checks", checks)
+            .put("queue_error", queueError ?: "")
+        if (!ok) verdict.put("fatal", "queued delete setup failed: $checks")
+        writeVerdict("queued-delete-queue", verdict)
+        setStatus("queued-delete-queue verdict ${verdict.optString("overall")}")
+    }
+
+    private fun runQueuedDeleteApply() {
+        setStatus("queued-delete-apply: verifying the delete drained at process start")
+        val profileName = "S2_${runId}_Queued"
+        val processed = ProfileBinding.lastProcessedDeletes()
+        val pending = ProfileBinding.pendingProfileDeletes(applicationContext)
+        val names = onMain { ProfileBinding.profileNames() }
+        val checks = JSONObject()
+            .put("processed_contains_profile", processed.contains(profileName))
+            .put("profile_absent_after_restart", !names.contains(profileName))
+            .put("pending_queue_empty", pending.isEmpty())
+        val ok = listOf("processed_contains_profile", "profile_absent_after_restart", "pending_queue_empty")
+            .all { checks.optBoolean(it, false) }
+        val verdict = baseVerdict("queued-delete-apply")
+            .put("overall", if (ok) "PASS" else "FAIL")
+            .put("profile_name", profileName)
+            .put("checks", checks)
+            .put("processed", JSONArray(processed))
+            .put("pending", JSONArray(pending))
+            .put("profile_store_names", JSONArray(names))
+        if (!ok) verdict.put("fatal", "queued delete did not drain at startup: $checks")
+        writeVerdict("queued-delete-apply", verdict)
+        setStatus("queued-delete-apply verdict ${verdict.optString("overall")}")
+    }
+
+    private fun runRestartSuffixLate() {
+        setStatus("restart-suffix-late: attempting a suffix after WebView creation")
+        val view = onMain { WebView(this) }
+        val checks = JSONObject()
+        try {
+            checks.put("webview_created_before_suffix", true)
+            val error = ProfileBinding.applyDataDirectorySuffix("late-$runId")
+            checks.put("late_suffix_rejected", error != null && error.isNotEmpty())
+            checks.put("late_suffix_error", error ?: "")
+        } finally {
+            onMain {
+                try {
+                    view.destroy()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        val ok = checks.optBoolean("webview_created_before_suffix", false) &&
+            checks.optBoolean("late_suffix_rejected", false)
+        val verdict = baseVerdict("restart-suffix-late")
+            .put("overall", if (ok) "PASS" else "FAIL")
+            .put("checks", checks)
+        if (!ok) verdict.put("fatal", "late data directory suffix was not rejected: $checks")
+        writeVerdict("restart-suffix-late", verdict)
+        setStatus("restart-suffix-late verdict ${verdict.optString("overall")}")
+    }
+
+    private fun runRestartSuffixConfigure() {
+        setStatus("restart-suffix-configure: storing next-start suffix")
+        val suffix = intent?.getStringExtra("suffix") ?: ""
+        val error = ProfileBinding.setRestartModeSuffix(applicationContext, suffix)
+        val configured = ProfileBinding.configuredRestartModeSuffix(applicationContext)
+        val checks = JSONObject()
+            .put("suffix_persisted", error == null && configured == suffix && suffix.isNotEmpty())
+            .put("suffix", suffix)
+            .put("error", error ?: "")
+        val ok = checks.optBoolean("suffix_persisted", false)
+        val verdict = baseVerdict("restart-suffix-configure")
+            .put("overall", if (ok) "PASS" else "FAIL")
+            .put("checks", checks)
+        if (!ok) verdict.put("fatal", "restart suffix was not persisted: $checks")
+        writeVerdict("restart-suffix-configure", verdict)
+        setStatus("restart-suffix-configure verdict ${verdict.optString("overall")}")
+    }
+
+    private fun runRestartSuffixSet() {
+        setStatus("restart-suffix-set: writing storage under the applied suffix")
+        val stored = ProfileBinding.configuredRestartModeSuffix(applicationContext) ?: ""
+        val applied = ProfileBinding.appliedDataDirectorySuffix()
+        val view = onMain { WebView(this).also { configureDataView(it) } }
+        val checks = JSONObject()
+        try {
+            val key = tokenKey()
+            val value = tokenValue()
+            loadAndWait(view, "$origin/")
+            val script = "(function(){var k='${key}';var v='${value}';" +
+                "document.cookie=k+'='+v+'; path=/';localStorage.setItem(k,v);" +
+                "return JSON.stringify({cookie_ok:document.cookie.indexOf(k+'='+v)>=0,local_value:localStorage.getItem(k)||''});})()"
+            val set = evaluateJson(view, script)
+            checks.put("suffix_applied", stored.isNotEmpty() && applied == stored)
+            checks.put("applied_suffix", applied ?: "")
+            checks.put("stored_suffix", stored)
+            checks.put("token_written", set.optBoolean("cookie_ok", false) && set.optString("local_value", "") == value)
+            onMain { view.loadUrl("about:blank") }
+            Thread.sleep(1200)
+            try {
+                onMain { CookieManager.getInstance().flush() }
+            } catch (_: Throwable) {
+            }
+            Thread.sleep(300)
+        } finally {
+            onMain {
+                try {
+                    view.stopLoading()
+                    view.destroy()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        val ok = listOf("suffix_applied", "token_written").all { checks.optBoolean(it, false) }
+        val verdict = baseVerdict("restart-suffix-set")
+            .put("overall", if (ok) "PASS" else "FAIL")
+            .put("checks", checks)
+        if (!ok) verdict.put("fatal", "restart suffix set phase failed: $checks")
+        writeVerdict("restart-suffix-set", verdict)
+        setStatus("restart-suffix-set verdict ${verdict.optString("overall")}")
+    }
+
+    private fun runRestartSuffixProbe() {
+        val expect = intent?.getStringExtra("expect") ?: "present"
+        val nextSuffix = intent?.getStringExtra("nextSuffix") ?: ""
+        setStatus("restart-suffix-probe: expecting $expect")
+        val stored = ProfileBinding.configuredRestartModeSuffix(applicationContext) ?: ""
+        val applied = ProfileBinding.appliedDataDirectorySuffix()
+        val view = onMain { WebView(this).also { configureDataView(it) } }
+        val checks = JSONObject()
+        try {
+            val key = tokenKey()
+            val value = tokenValue()
+            loadAndWait(view, "$origin/")
+            val script = "(function(){var k='${key}';var v='${value}';" +
+                "return JSON.stringify({cookie_present:document.cookie.indexOf(k+'='+v)>=0," +
+                "local_present:localStorage.getItem(k)===v});})()"
+            val got = evaluateJson(view, script)
+            val cookiePresent = got.optBoolean("cookie_present", false)
+            val localPresent = got.optBoolean("local_present", false)
+            val present = cookiePresent && localPresent
+            val matches = when (expect) {
+                "present" -> present
+                "absent" -> !cookiePresent && !localPresent
+                else -> false
+            }
+            checks.put("suffix_applied", stored.isNotEmpty() && applied == stored)
+            checks.put("applied_suffix", applied ?: "")
+            checks.put("stored_suffix", stored)
+            checks.put("expect_present", expect == "present")
+            checks.put("cookie_present", cookiePresent)
+            checks.put("local_storage_present", localPresent)
+            checks.put("matches_expected", matches)
+        } finally {
+            onMain {
+                try {
+                    view.stopLoading()
+                    view.destroy()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        if (expect == "present" && nextSuffix.isNotEmpty()) {
+            val error = ProfileBinding.setRestartModeSuffix(applicationContext, nextSuffix)
+            checks.put(
+                "next_suffix_stored",
+                error == null && ProfileBinding.configuredRestartModeSuffix(applicationContext) == nextSuffix
+            )
+        } else if (expect == "absent") {
+            val error = ProfileBinding.clearRestartModeSuffix(applicationContext)
+            checks.put(
+                "suffix_cleared",
+                error == null && ProfileBinding.configuredRestartModeSuffix(applicationContext) == null
+            )
+        }
+        val ok = checks.optBoolean("suffix_applied", false) &&
+            checks.optBoolean("matches_expected", false) &&
+            (!checks.has("next_suffix_stored") || checks.optBoolean("next_suffix_stored", false)) &&
+            (!checks.has("suffix_cleared") || checks.optBoolean("suffix_cleared", false))
+        val verdict = baseVerdict("restart-suffix-probe")
+            .put("overall", if (ok) "PASS" else "FAIL")
+            .put("expect", expect)
+            .put("checks", checks)
+        if (!ok) verdict.put("fatal", "restart suffix probe failed: $checks")
+        writeVerdict("restart-suffix-probe", verdict)
+        setStatus("restart-suffix-probe verdict ${verdict.optString("overall")}")
+    }
+
+    private fun tokenKey(): String = "strophe_suffix_$runId"
+
+    private fun tokenValue(): String = runId
 
     private fun baseVerdict(phaseName: String): JSONObject {
         return JSONObject()
