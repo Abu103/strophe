@@ -2,6 +2,8 @@
 
 Date: 24 December 2026. Companion to `docs/Spike_plan.md` sections 1 and 5 (Spike 0), `docs/spike0-runbook.md`, and the harness READMEs.
 
+Status update 30 December 2026: the automated blockers below are resolved. The repository is public with CI; `spike-ci` run 52700975212 (on `3eb27f1`), `spike1-ci` run 52700975328, `spike3-ci` run 52700975282 and `spike4-ci` run 52704909872 (on `ce305c6`) are green. The Windows and Android NSH CLI install, crate build, Gradle build, emulator `MULTI_PROFILE` assertion and popup patch are all verified. The residual leak-matrix `manual-todo` in `spike-ci` is superseded by the automated Spike 1 Windows and Spike 2 Android A/B/Default isolation verdicts. Real-phone items remain owner manual because the A03 was not connected in the 30 December session; see `results/2-result.md` and `results/3-result.md`. The blocker log below is kept as the original historical record.
+
 ## NSH CLI install verdict (pinned v0.11.0)
 
 Verdict: a supported unattended install exists. The official release publishes prebuilt archives with `.sha256` checksums for Windows and Linux, and the official install scripts pin a version with `NSH_VERSION`.
