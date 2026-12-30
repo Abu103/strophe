@@ -224,6 +224,7 @@ jobs:
           rustup toolchain install 1.101.0 --profile minimal
           rustup default 1.101.0
           rustup target add x86_64-linux-android --toolchain 1.101.0
+          rustup target add aarch64-linux-android --toolchain 1.101.0
           version="$(rustc --version)"
           echo "$version"
           echo "$version" | grep -q '1\.101\.0'
@@ -323,6 +324,8 @@ jobs:
             harness-spike3/target/release
             harness-spike3/target/x86_64-linux-android/runner
             harness-spike3/target/x86_64-linux-android/release
+            harness-spike3/target/aarch64-linux-android/runner
+            harness-spike3/target/aarch64-linux-android/release
           key: spike3-cargo-v2-${{ runner.os }}-rust-1.101.0-${{ hashFiles('md3/Cargo.toml', 'harness-spike3/**/Cargo.toml', 'patches/nsh-v0.11.0/*.patch') }}-${{ github.sha }}
           restore-keys: |
             spike3-cargo-v2-${{ runner.os }}-rust-1.101.0-
@@ -348,15 +351,18 @@ jobs:
             sudo swapon "$SWAPFILE"
           fi
           free -h || true
-          nsh package harness-spike3/app --target android --abi x86_64 --name Spike3Harness --out results/spike3/apk-harness
-          nsh package harness-spike3/rust-twin --target android --abi x86_64 --name Spike3RustTwin --out results/spike3/apk-rust-twin
-          nsh package harness-spike3/tsx-twin --target android --abi x86_64 --name Spike3TsxTwin --out results/spike3/apk-tsx-twin
+          nsh package harness-spike3/app --target android --abi x86_64 --abi arm64-v8a --name Spike3Harness --out results/spike3/apk-harness
+          nsh package harness-spike3/rust-twin --target android --abi x86_64 --abi arm64-v8a --name Spike3RustTwin --out results/spike3/apk-rust-twin
+          nsh package harness-spike3/tsx-twin --target android --abi x86_64 --abi arm64-v8a --name Spike3TsxTwin --out results/spike3/apk-tsx-twin
           for apk in \
             results/spike3/apk-harness/Spike3Harness.apk \
             results/spike3/apk-rust-twin/Spike3RustTwin.apk \
             results/spike3/apk-tsx-twin/Spike3TsxTwin.apk; do
             test -f "$apk"
             ls -lh "$apk"
+            for abi in x86_64 arm64-v8a; do
+              unzip -l "$apk" | grep -q "lib/$abi/libnsh.so"
+            done
           done
           unzip -p results/spike3/apk-harness/Spike3Harness.apk classes.dex > "$RUNNER_TEMP/spike3-harness-classes.dex"
           grep -aq 'Lcom/longbridge/nsh/ProfileBinding;' "$RUNNER_TEMP/spike3-harness-classes.dex"
@@ -374,6 +380,8 @@ jobs:
             harness-spike3/target/release
             harness-spike3/target/x86_64-linux-android/runner
             harness-spike3/target/x86_64-linux-android/release
+            harness-spike3/target/aarch64-linux-android/runner
+            harness-spike3/target/aarch64-linux-android/release
           key: spike3-cargo-v2-${{ runner.os }}-rust-1.101.0-${{ hashFiles('md3/Cargo.toml', 'harness-spike3/**/Cargo.toml', 'patches/nsh-v0.11.0/*.patch') }}-${{ github.sha }}
 
       - name: Free runner disk and remove build swap

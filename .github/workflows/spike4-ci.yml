@@ -61,6 +61,7 @@ jobs:
           rustup toolchain install 1.101.0 --profile minimal
           rustup default 1.101.0
           rustup target add x86_64-linux-android --toolchain 1.101.0
+          rustup target add aarch64-linux-android --toolchain 1.101.0
           version="$(rustc --version)"
           echo "$version"
           echo "$version" | grep -q '1\.101\.0'
@@ -165,6 +166,8 @@ jobs:
             harness-spike4/target/release
             harness-spike4/target/x86_64-linux-android/runner
             harness-spike4/target/x86_64-linux-android/release
+            harness-spike4/target/aarch64-linux-android/runner
+            harness-spike4/target/aarch64-linux-android/release
           key: spike4-cargo-${{ runner.os }}-rust-1.101.0-${{ hashFiles('harness-spike4/**/Cargo.toml', 'patches/nsh-v0.11.0/*.patch') }}-${{ github.sha }}
           restore-keys: |
             spike4-cargo-${{ runner.os }}-rust-1.101.0-
@@ -187,7 +190,7 @@ jobs:
             sudo swapon "$SWAPFILE"
           fi
           free -h || true
-          nsh package harness-spike4/app --target android --abi x86_64 --name Spike4Harness --out results/spike4/apk
+          nsh package harness-spike4/app --target android --abi x86_64 --abi arm64-v8a --name Spike4Harness --out results/spike4/apk
           apk=results/spike4/apk/Spike4Harness.apk
           test -f "$apk"
           ls -lh "$apk"
@@ -195,6 +198,7 @@ jobs:
           grep -q 'classes.dex' "$RUNNER_TEMP/apk-list.txt"
           grep -q 'classes2.dex' "$RUNNER_TEMP/apk-list.txt"
           grep -q 'lib/x86_64/libnsh.so' "$RUNNER_TEMP/apk-list.txt"
+          grep -q 'lib/arm64-v8a/libnsh.so' "$RUNNER_TEMP/apk-list.txt"
           rm -f "$RUNNER_TEMP/apk-list.txt"
           unzip -p "$apk" classes.dex > "$RUNNER_TEMP/classes.dex"
           grep -aq 'Lcom/longbridge/nsh/ProfileBinding;' "$RUNNER_TEMP/classes.dex"
@@ -215,6 +219,8 @@ jobs:
             harness-spike4/target/release
             harness-spike4/target/x86_64-linux-android/runner
             harness-spike4/target/x86_64-linux-android/release
+            harness-spike4/target/aarch64-linux-android/runner
+            harness-spike4/target/aarch64-linux-android/release
           key: spike4-cargo-${{ runner.os }}-rust-1.101.0-${{ hashFiles('harness-spike4/**/Cargo.toml', 'patches/nsh-v0.11.0/*.patch') }}-${{ github.sha }}
 
       - name: Free runner disk and remove build swap
