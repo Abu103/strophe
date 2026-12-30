@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -264,4 +264,9 @@ pub fn Spike4App() -> impl IntoElement {
         .child(fail_default)
         .child(fail_empty)
         .child(fail_null)
+}
+
+#[native_module("strophe/spike4")]
+fn native(registry: &mut Registry) {
+    registry.register::<Spike4App>();
 }
