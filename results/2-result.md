@@ -1,8 +1,8 @@
 # Spike 2 result: Android
 
-Date: 28 December 2026
-Harness commit: e28859c (Android profile binding patches, Gradle harness, spike2-ci workflow); documentation update follows
-NSH commit (expected pinned v0.11.0, commit 02c8f4f, plus patch commits): 02c8f4fbae450c705340178e1ce34e49a44961c8 (tag v0.11.0) plus patches/nsh-v0.11.0/0001 to 0009, applied in CI by tools/setup-nsh.sh
+Date: 30 December 2026
+Harness commit: 89bdacde48f5dc10ae21974006794bc59c4f8742 (latest measured CI run 52752438723 with queued-delete and restart-suffix phases; initial run 52259741048 on e28859c)
+NSH commit (expected pinned v0.11.0, commit 02c8f4f, plus patch commits): 02c8f4fbae450c705340178e1ce34e49a44961c8 (tag v0.11.0) plus patches/nsh-v0.11.0/0001 to 0010, applied in CI by tools/setup-nsh.sh
 Engine versions (Android WebView version and provider package): Android WebView 133.0.6943.137, provider package com.google.android.webview (API 36 google_apis emulator)
 Device class: GitHub hosted ubuntu-latest runner with KVM and an API 36 google_apis x86_64 emulator, not the owner phone
 
@@ -22,11 +22,11 @@ Device class: GitHub hosted ubuntu-latest runner with KVM and an API 36 google_a
 
 ## Automated evidence
 
-- Workflow: `.github/workflows/spike2-ci.yml`, job `android-spike2`, run 52259741048, conclusion success: https://github.com/Abu103/strophe/actions/runs/52259741048
-- Run id: `ciandroid1798447926`. Machine-readable verdicts in artifact `spike2-android-report`: `fail-closed.json` PASS, `phase1.json` PASS, `restore.json` PASS, plus `device-facts.txt`, `harness-logcat.txt`, `logcat.txt`, `probe-server.log`, `webviewupdate.txt`, `meminfo.txt`.
-- CI also materializes `vendor/nsh` from the pinned tarball, applies patches 0001 to 0009, and compiles the patched NSH Android Java runtime (`WebBox.java`, `WebDownloads.java`, `Mounter.java`, `ProfileBinding.java`, `ProfilePermissions.java`) with `androidx.webkit:webkit:1.12.1` inside the Gradle harness APK. The workflow fails closed on patch failure, missing patched symbols, bridge presence, build failure, profile read-back mismatch, any probe error, missing verdict, or any failed verdict check.
+- Workflow: `.github/workflows/spike2-ci.yml`, job `android-spike2`, latest run 52752438723 on `89bdacd`, conclusion success: https://github.com/Abu103/strophe/actions/runs/52752438723 (initial run 52259741048 on `e28859c`).
+- Run id: `ciandroid1798634820`. Machine-readable verdicts in artifact `spike2-android-report`: `fail-closed.json` PASS, `phase1.json` PASS, `restore.json` PASS, `queued-delete-queue.json` PASS, `queued-delete-apply.json` PASS, `restart-suffix-late.json` PASS, `restart-suffix-configure.json` PASS, `restart-suffix-set.json` PASS, `restart-suffix-probe-present.json` PASS and `restart-suffix-probe-absent.json` PASS, plus `device-facts.txt`, `harness-logcat.txt`, `logcat.txt`, `probe-server.log`, `webviewupdate.txt`, `meminfo.txt`. Earlier run 52259741048 verdicts `fail-closed.json`, `phase1.json` and `restore.json` were PASS for run id `ciandroid1798447926`.
+- CI also materializes `vendor/nsh` from the pinned tarball, applies patches 0001 to 0010, and compiles the patched NSH Android Java runtime (`WebBox.java`, `WebDownloads.java`, `Mounter.java`, `ProfileBinding.java`, `ProfilePermissions.java`, `AppActivity.java`) with `androidx.webkit:webkit:1.12.1` inside the Gradle harness APK. The workflow fails closed on patch failure, missing patched symbols (including `prepareProcess`, `setDataDirectorySuffix` and `queueProfileDelete`), bridge presence, build failure, profile read-back mismatch, any probe error, missing verdict, or any failed verdict check.
 - Harness slots: A binds named profile `S2_<run>_A`, B binds `S2_<run>_B`; the harness-only Default slot opens the actual engine Default profile (`read_back=Default`) as a plain WebView and product `ProfileBinding` rejects that name. The harness drives localhost probe-server endpoints automatically and captures profile cookie managers, permission callbacks, popup views and downloads.
-- Run 52259741048 built and ran after the final harness/CI changes. Spike 0 (`spike-ci` run 52253155257, success) and Spike 1 (`spike1-ci` run 52253155219, success) were green on 89cecdc, which carries the final NSH patches, probe server and tools; later commits touch only `harness-spike2-android/` and `.github/workflows/spike2-ci.yml`, so those checks remain green.
+- Latest run 52752438723 on `89bdacd` keeps the original fail-closed, first and restore phases green and adds the queued-delete and restart-suffix phases below. Spike 0 (`spike-ci` run 52751767581 on `d675103`), Spike 1 (`spike1-ci` run 52752438647 on `89bdacd`), Spike 3 and Spike 4 also run the same patch set (0001 to 0010) through their own builds.
 
 ## Pass table
 
@@ -44,6 +44,8 @@ Device class: GitHub hosted ubuntu-latest runner with KVM and an API 36 google_a
 | Fullscreen | still works | Stock NSH `WebBox` (`enterFullScreen`/`endFullScreen`) and `Mounter` (`webFullScreen`/`leaveWebFullScreen`) fullscreen paths compile with patches 0006 to 0009; runtime fullscreen check not run | Pending owner manual |
 | Input checklist | typing, IME, touch, pen if available, drag and drop, shortcuts, dialogs, file picker, downloads, fullscreen, display-scale change | not measured in CI | Pending owner manual |
 | Engine-level proof | view profile name matches expectation and ProfileStore lists both | Slot A, B and Default read-back names match expected `S2_<run>_A`, `S2_<run>_B` and `Default`; ProfileStore lists `Default`, `S2_<run>_A`, `S2_<run>_B`; same names after kill and relaunch; multi-process enabled; `typeof window.nsh` is undefined in A, B and Default; popup child binds the opener profile; verified in phase1.json and restore.json | Yes (automated) |
+| Queued profile delete | delete a profile that was in use queued, then gone after restart before any WebView | `queued-delete-queue.json`: bound profile `S2_<run>_Queued` read back, wrote cookie and localStorage, view destroyed, then `ProfileBinding.queueProfileDelete` persisted the pending delete; profile still listed before restart. After `am force-stop`, `queued-delete-apply.json`: `ProfileBinding.prepareProcess` drained the queue before any WebView; `lastProcessedDeletes` contains the name, ProfileStore lists only `Default`, A and B, pending queue empty; PASS | Yes (automated on emulator) |
+| Restart-mode data directory suffix | suffix set before any WebView use; each suffix has its own storage | `restart-suffix-late.json`: creating a WebView first then calling `applyDataDirectorySuffix` is rejected with `IllegalStateException: Can't set data directory suffix: WebView already initialized` and PASS. `restart-suffix-configure` stores suffix `a<stamp>`; `restart-suffix-set` applies it at process start and writes cookie plus localStorage; new process probe with suffix `a<stamp>` finds both present; next process with suffix `b<stamp>` finds both absent; PASS | Yes (automated on emulator) |
 
 Additional automated checks from phase 1 and restore:
 
@@ -51,6 +53,8 @@ Additional automated checks from phase 1 and restore:
 - Bridge removal: `/bridge` reports `typeof window.nsh == "undefined"` in A, B and Default (server observation checks and harness bridge summary PASS).
 - Cookie names: profile cookie managers showed script cookie only in A before B was set (A had probe_http, probe_login, probe_script; B and Default had none), and A/B/Default downloads confirmed cookie separation.
 - Restore: CI killed the app with `am force-stop`, verified relaunch, re-probed A, B and Default with the same run id; all persistent stores and cookies survived; sessionStorage absent in the new views; profiles read back unchanged.
+- Queued delete: the queued profile name was not present in `profile_store_names` after restart, which listed only `Default`, A and B; delete was processed before any WebView existed.
+- Restart suffix: `setDataDirectorySuffix` failed closed when called after WebView creation; suffix `a<stamp>` survived a force-stop with cookie and localStorage present, and suffix `b<stamp>` saw neither; the stored suffix was cleared at the end.
 
 ## Patch table
 
@@ -64,11 +68,11 @@ Patches are in `patches/nsh-v0.11.0/` and are applied by `tools/setup-nsh.sh` af
 | Permission prompt per profile and origin for camera and microphone | `WebBox.java`, `ProfilePermissions.java` (new) | 0009: +97 -4 | Prototype done and compiled; harness WebChromeClient prompt path proves A granted and B asked then denied; NSH WebBox dialog runtime path pending owner manual | Medium |
 | Rebuilt WebView after renderer crash on same profile | `WebBox.java` (`revive` uses `bindWeb(profileName)`) | included in 0006 | Implemented and compiled; runtime crash probe pending owner manual | Medium |
 | Popups in same bound profile | harness-only popup binding through ProfileBinding; no NSH `WebBox.onCreateWindow` patch added because Spike 0 showed Site-1 needs no popup | 0 in fork | Harness popup sharing proof PASS; NSH popup patch not added | Low |
-| Queued profile delete and restart-mode data directory suffix | none in this slice | not estimated yet | Not implemented; pending owner manual | Medium to high |
+| Queued profile delete and restart-mode data directory suffix | `AppActivity.java`, `ProfileBinding.java` | 0010: +210 -0 (2 files) | Done; compiled in CI, exercised by queued-delete and restart-suffix phases | Low |
 
-Total Android patch size against pinned 02c8f4f after 0001 to 0005: 6 files touched, +407 -62 lines across patches 0006 to 0009 (`WebBox.java`, `Mounter.java`, `WebDownloads.java`, `encode.rs`, new `ProfileBinding.java`, new `ProfilePermissions.java`).
+Total Android patch size against pinned 02c8f4f after 0001 to 0005: 7 files touched, +619 -64 lines across patches 0006 to 0010 (`WebBox.java`, `Mounter.java`, `WebDownloads.java`, `encode.rs`, new `ProfileBinding.java`, new `ProfilePermissions.java`, `AppActivity.java`). Patches 0006 to 0009 alone are 6 files, +409 -64 lines.
 
-Day 1 gate note: the patched Android Java runtime compiles with androidx.webkit and runs on the emulator in the Gradle harness APK. The full Rust core plus patched Android Java runtime `nsh package` APK gate is now covered by Spike 4: `harness-spike4/tools/build-android-runtime.sh` builds the fork's Android runtime classes with patches 0001 to 0009 and androidx.webkit 1.12.1, `spike4-ci` run 52704909872 on `ce305c6` packages the Spike 4 APK with that runtime and passes fail-closed, read-back and isolation verdicts on the emulator, and `spike3-ci` run 52700975282 builds the Spike 3 harness and twin APKs with the same runtime. Real-phone execution remains owner manual.
+Day 1 gate note: the patched Android Java runtime compiles with androidx.webkit and runs on the emulator in the Gradle harness APK. The full Rust core plus patched Android Java runtime `nsh package` APK gate is now covered by Spike 4: `harness-spike4/tools/build-android-runtime.sh` builds the fork's Android runtime classes with patches 0001 to 0010 and androidx.webkit 1.12.1, `spike4-ci` packages the Spike 4 APK with that runtime and passes fail-closed, read-back and isolation verdicts on the emulator, and `spike3-ci` builds the Spike 3 harness and twin APKs with the same runtime. Real-phone execution remains owner manual.
 
 ## RAM curve
 
@@ -84,18 +88,19 @@ Not measured in CI. Emulator RAM fact is recorded above; the real low-end phone 
 
 ## Observations
 
-Leak-probe run id: `ciandroid1798447926` (run 52259741048). All three verdict JSON files PASS; probe server overall PASS and positive control PASS in first and restore; no probe errors.
+Leak-probe run id: `ciandroid1798634820` (latest run 52752438723); earlier `ciandroid1798447926` (run 52259741048). All verdict JSON files PASS; probe server overall PASS and positive control PASS in first and restore; no probe errors.
 Renderer crash and process kill results: process kill and cold relaunch tested in CI; A and B cookies and all persistent stores survived; sessionStorage absent in the new views; profile names and ProfileStore listing unchanged after restart. Renderer crash replacement is implemented in the revive path but not executed in CI.
+Queued delete and restart-mode suffix results: queued delete drained at process start before any WebView and ProfileStore no longer listed the deleted profile; restart suffix applied before any WebView, rejected after WebView initialization, preserved cookie and localStorage under the same suffix across force-stop, and saw neither under a different suffix.
 Soak eviction and renderer kill count; low-memory killer logcat hits: not measured in CI; owner manual pending.
 Any surprise: Android WebView audio capture needs `MODIFY_AUDIO_SETTINGS` in the manifest in addition to `CAMERA` and `RECORD_AUDIO`; without it `getUserMedia` reports NotReadableError even when the WebChromeClient grants the page. ProfileStore and profile read-back calls must run on the UI thread. Cookies and Cache Storage need a flush and a page leave before a force-stop to persist reliably. The API 36 google_apis image carries WebView 133 (API 35 image carried WebView 124); ProfileStore returns the expected list on UI thread on both.
 
 ## Decision
 
-Decision: GO / NO-GO / GO WITH CHANGES: automated Android isolation, fail-closed binding, profile read-back, downloads cookie separation, permission prompt, popup sharing, bridge removal and process-kill restore are PASS in CI on the API 36 emulator with the patched NSH Android Java runtime. Automated evidence supports GO for the isolation and fail-closed pass lines. Final decision remains pending the owner-manual real-phone items below.
+Decision: GO / NO-GO / GO WITH CHANGES: automated Android isolation, fail-closed binding, profile read-back, downloads cookie separation, permission prompt, popup sharing, bridge removal, process-kill restore, queued profile delete and restart-mode data directory suffix are PASS in CI on the API 36 emulator with the patched NSH Android Java runtime. Automated evidence supports GO for the isolation and fail-closed pass lines. Final decision remains pending the owner-manual real-phone items below.
 
 Exit taken if not GO (raise minimum spec, ship restart mode, or option E): none yet; automated evidence does not require an exit.
 
-Surprises, and design doc sections to change: design section 3.3 should note the Android WebView `MODIFY_AUDIO_SETTINGS` manifest requirement for camera/microphone prompts, the UI-thread requirement for ProfileStore/profile read-back, and that profile data needs CookieManager.flush plus leaving the page before an OS kill. The engine Default profile read-back is `Default`; product ProfileBinding rejects it and the harness-only Default slot is the only path to it.
+Surprises, and design doc sections to change: design section 3.3 should note the Android WebView `MODIFY_AUDIO_SETTINGS` manifest requirement for camera/microphone prompts, the UI-thread requirement for ProfileStore/profile read-back, that `WebView.setDataDirectorySuffix` fails closed after WebView initialization, that profile data needs CookieManager.flush plus leaving the page before an OS kill, and that queued profile deletes drain in `AppActivity.onCreate` before any WebView loads. The engine Default profile read-back is `Default`; product ProfileBinding rejects it and the harness-only Default slot is the only path to it.
 
 ## Owner manual steps still pending
 
@@ -108,4 +113,4 @@ Run these on the real low-end phone over adb, not in CI. Follow `docs/Spike_plan
 3. Switch latency and camera measurement: use local pages with one solid color per profile, release build. Measure warm (view live), cold (view not created) and restart switches separately: 100 switches per case after one warm-up, instrumented end at `postVisualStateCallback` then the next Choreographer frame; report p50, p95 and max. Film 10 switches per case with a 120 fps or faster camera; if camera and instrumented numbers differ by more than a frame, camera wins. Pass lines: warm p95 at most 150 ms, cold p95 at most 2.5 s, restart p95 at most 4 s.
 4. Real-site sign-in: copy `spike.example.json` to `spike.local.json` locally (gitignored), push it to the phone's app-private files directory with `adb push` and `run-as`, sign in to Site-1 by hand in profile A, confirm B and Default stay signed out, kill and relaunch with `adb shell am force-stop org.strophe.spike2`, and confirm A is still signed in. Record only the Site-N label and cookie names in `spike.local.json`, never in results or logs.
 5. Concurrent profiles on the A03 or Vivo phone: run the same fail-closed, first and restore phases on the real phone over adb (or install the packaged app). Record API level, ABI, RAM, WebView version, MULTI_PROFILE, multi-process state, simultaneous A/B/Default views and engine read-back. If the phone lacks MULTI_PROFILE, run steps 2, 7 and 8 only and record that concurrent profiles are untested; a second phone with MULTI_PROFILE is then needed.
-6. Additional lifecycle manual checks before final decision: renderer crash replacement with `chrome://crash` (view rebuilds in the same profile), fullscreen, queued profile delete and restart, restart-mode data directory suffix on a non-MULTI_PROFILE device, and the full `nsh package` Android build from the patched fork (Day 1 gate) with real input checks.
+6. Additional lifecycle manual checks before final decision: renderer crash replacement with `chrome://crash` (view rebuilds in the same profile), fullscreen, restart-mode data directory suffix on a non-MULTI_PROFILE device, and the full `nsh package` Android build from the patched fork (Day 1 gate) with real input checks. Queued delete and restart-mode suffix logic are now automated on the emulator; the non-MULTI_PROFILE hardware case remains manual.
