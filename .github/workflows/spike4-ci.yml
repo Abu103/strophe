@@ -16,7 +16,6 @@ on:
       - 'patches/**'
       - 'probe-server/**'
       - 'tools/setup-nsh.sh'
-      - 'tools/build-android-runtime.sh'
       - 'tools/check_spike4_verdicts.py'
       - '.github/workflows/spike4-ci.yml'
   pull_request:
@@ -25,7 +24,6 @@ on:
       - 'patches/**'
       - 'probe-server/**'
       - 'tools/setup-nsh.sh'
-      - 'tools/build-android-runtime.sh'
       - 'tools/check_spike4_verdicts.py'
       - '.github/workflows/spike4-ci.yml'
   workflow_dispatch:
@@ -105,7 +103,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash tools/build-android-runtime.sh "$GITHUB_WORKSPACE/results/spike4/nsh-runtime"
+          bash harness-spike4/tools/build-android-runtime.sh "$GITHUB_WORKSPACE/results/spike4/nsh-runtime"
           test -f results/spike4/nsh-runtime/android/release/classes.dex
           grep -aq 'Lcom/longbridge/nsh/ProfileBinding;' \
             results/spike4/nsh-runtime/android/release/classes.dex

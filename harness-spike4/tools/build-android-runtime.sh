@@ -7,10 +7,10 @@
 # layout matches NSH_RUNTIME (android/release/classes.dex) so the pinned
 # v0.11.0 CLI packages the patched runtime instead of its prebuilt one.
 #
-# Usage: tools/build-android-runtime.sh [output-root]
+# Usage: harness-spike4/tools/build-android-runtime.sh [output-root]
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="${1:-$ROOT/results/android-runtime}"
 VENDOR="$ROOT/vendor/nsh"
 ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}"
@@ -33,8 +33,16 @@ if [ ! -f "$ANDROID_JAR" ]; then
   echo "Android platform android-35 not found at $ANDROID_JAR" >&2
   exit 1
 fi
-D8="$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -type f -name d8 2>/dev/null | sort -V | tail -n 1 || true)"
-if [ -z "$D8" ] || [ ! -x "$D8" ]; then
+D8=""
+if [ -d "$ANDROID_HOME/build-tools" ]; then
+  for version in $(ls -1 "$ANDROID_HOME/build-tools" | sort -V); do
+    candidate="$ANDROID_HOME/build-tools/$version/d8"
+    if [ -x "$candidate" ]; then
+      D8="$candidate"
+    fi
+  done
+fi
+if [ -z "$D8" ]; then
   echo "d8 not found under $ANDROID_HOME/build-tools" >&2
   exit 1
 fi

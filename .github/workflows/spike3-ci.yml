@@ -16,7 +16,7 @@ on:
       - 'harness-spike3/**'
       - 'patches/**'
       - 'tools/setup-nsh.sh'
-      - 'tools/build-android-runtime.sh'
+      - 'harness-spike4/tools/build-android-runtime.sh'
       - '.github/workflows/spike3-ci.yml'
   pull_request:
     paths:
@@ -24,7 +24,7 @@ on:
       - 'harness-spike3/**'
       - 'patches/**'
       - 'tools/setup-nsh.sh'
-      - 'tools/build-android-runtime.sh'
+      - 'harness-spike4/tools/build-android-runtime.sh'
       - '.github/workflows/spike3-ci.yml'
   workflow_dispatch:
 
@@ -307,7 +307,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash tools/build-android-runtime.sh "$RUNNER_TEMP/spike3-nsh-runtime"
+          bash harness-spike4/tools/build-android-runtime.sh "$RUNNER_TEMP/spike3-nsh-runtime"
           test -f "$RUNNER_TEMP/spike3-nsh-runtime/android/release/classes.dex"
           grep -aq 'Lcom/longbridge/nsh/ProfileBinding;' \
             "$RUNNER_TEMP/spike3-nsh-runtime/android/release/classes.dex"
