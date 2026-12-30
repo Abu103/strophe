@@ -108,6 +108,7 @@ class MainActivity : Activity() {
                     "restart-suffix-configure" -> runRestartSuffixConfigure()
                     "restart-suffix-set" -> runRestartSuffixSet()
                     "restart-suffix-probe" -> runRestartSuffixProbe()
+                    "ram-hold" -> runRamHold()
                     else -> writeFailure(phase, "unknown phase: $phase")
                 }
             } catch (t: Throwable) {
@@ -1356,6 +1357,73 @@ class MainActivity : Activity() {
         if (!ok) verdict.put("fatal", "restart suffix probe failed: $checks")
         writeVerdict("restart-suffix-probe", verdict)
         setStatus("restart-suffix-probe verdict ${verdict.optString("overall")}")
+    }
+
+    private fun runRamHold() {
+        val count = intent?.getStringExtra("count")?.toIntOrNull() ?: 1
+        if (count !in 1..16) {
+            throw IllegalStateException("count must be between 1 and 16")
+        }
+        setStatus("ram-hold: binding $count live profiles")
+        val profiles = JSONArray()
+        val readbacks = JSONArray()
+        for (i in 0 until count) {
+            val profileName = "S2_${runId}_V$i"
+            val result = onMain { ProfileBinding.createBoundWebView(this, profileName) }
+            if (!result.ok || result.webView == null) {
+                throw IllegalStateException("ram view $i bind failed closed: ${result.error}")
+            }
+            val view = result.webView!!
+            val readBack = onMain { ProfileBinding.readBackProfileName(view) }
+            if (readBack != profileName) {
+                onMain {
+                    try {
+                        view.stopLoading()
+                        view.destroy()
+                    } catch (_: Throwable) {
+                    }
+                }
+                throw IllegalStateException("ram view $i read-back mismatch: $readBack")
+            }
+            val cookieManager = onMain {
+                configureDataView(view)
+                slotColumn?.addView(
+                    view,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+                )
+                ProfileBinding.cookieManager(view)
+            }
+            slots["V$i"] = Slot("V$i", profileName, view, readBack!!, cookieManager)
+            profiles.put(profileName)
+            readbacks.put(
+                JSONObject()
+                    .put("label", "V$i")
+                    .put("profile_name", readBack)
+                    .put("match", true)
+            )
+        }
+        onMain {
+            for (slot in slots.values) {
+                try {
+                    slot.webView.loadUrl("$origin/")
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        Thread.sleep(2000)
+        val checks = JSONObject()
+            .put("views_bound", readbacks.length() == count)
+            .put("readbacks_match", readbacks.length() == count)
+        val ok = checks.optBoolean("views_bound", false) && checks.optBoolean("readbacks_match", false)
+        val verdict = baseVerdict("ram-hold")
+            .put("overall", if (ok) "PASS" else "FAIL")
+            .put("count", count)
+            .put("profiles", profiles)
+            .put("readbacks", readbacks)
+            .put("checks", checks)
+        if (!ok) verdict.put("fatal", "ram-hold views did not bind: $checks")
+        writeVerdict("ram-hold", verdict)
+        setStatus("ram-hold verdict ${verdict.optString("overall")} count=$count")
     }
 
     private fun tokenKey(): String = "strophe_suffix_$runId"
