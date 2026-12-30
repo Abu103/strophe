@@ -56,7 +56,7 @@ Surprises, and design doc sections to change: none required for the engine-level
 
 ## Owner manual steps still pending
 
-Status on 30 December 2026: the automated profile binding and isolation phases were rerun on the owner Windows 11 laptop and passed (WebView2 159.0.4402.78, run `ownerwin1230174049`). The measurements and hands-on checks below still need the owner; no local compile was run and no value is claimed where it was not measured.
+Status on 30 December 2026: the automated profile binding and isolation phases were rerun on the owner Windows 11 laptop and passed (WebView2 159.0.4402.78, run `ownerwin1230174049`). The measurements and hands-on checks below still need the owner; no local compile was run and no value is claimed where it was not measured. Camera availability: the owner has no 120 fps camera, so the camera film comparison cannot be performed; a 120 Hz display is not required by the plan (the timing instrument is a 120 fps or faster camera), and any instrumented latency numbers remain a separate measurement that cannot replace the film check.
 
 Run these on the owner Windows machine (10 1809 or later with WebView2 Runtime), not in CI. Follow `docs/spike1-runbook.md` section 2 and `docs/Spike_plan.md` section 5. Never commit or log real origins, account names, cookie values or tokens.
 
