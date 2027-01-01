@@ -150,7 +150,10 @@ class ProfileIsolationTest {
             )
         }
 
-        val mismatchFactory = ProfileWebViewFactory(activity) { "forced-mismatch" }
+        val mismatchFactory = ProfileWebViewFactory(
+            activity,
+            readBackName = { "forced-mismatch" }
+        )
         val mismatchName = "compose_${runId}_Mismatch"
         val mismatch = onMain { mismatchFactory.create(mismatchName) }
         assertTrue(
@@ -435,13 +438,19 @@ class ProfileIsolationTest {
         thread1.start()
         thread2.start()
         try {
-            val set = onMain {
+            onMain {
                 slotA.bound!!.cookieManager.setCookie(
                     "http://127.0.0.1:$port1/",
                     "redirect_probe=secret; Path=/"
                 )
             }
-            assertTrue("profile cookie should be stored for redirect server", set)
+            val stored = onMain {
+                slotA.bound!!.cookieManager.getCookie("http://127.0.0.1:$port1/") ?: ""
+            }
+            assertTrue(
+                "profile cookie should be stored for redirect server, got: $stored",
+                stored.contains("redirect_probe=secret")
+            )
             val result = slotA.bound!!.fetchWithProfileCookies("http://127.0.0.1:$port1/start")
             thread1.join(5000)
             thread2.join(5000)
