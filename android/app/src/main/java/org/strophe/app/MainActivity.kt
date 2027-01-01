@@ -18,14 +18,15 @@ import androidx.compose.ui.unit.dp
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val supported = ProfileWebViewFactory.isMultiProfileSupported()
         setContent {
-            PrototypeApp()
+            PrototypeApp(supported)
         }
     }
 }
 
 @Composable
-private fun PrototypeApp() {
+private fun PrototypeApp(supported: Boolean) {
     MaterialTheme {
         Surface(modifier = Modifier.fillMaxSize()) {
             Column(
@@ -36,11 +37,15 @@ private fun PrototypeApp() {
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "Strophe prototype",
+                    text = if (supported) "Strophe prototype" else "Profile isolation is not supported",
                     style = MaterialTheme.typography.headlineSmall
                 )
                 Text(
-                    text = "Phase A skeleton",
+                    text = if (supported) {
+                        "Phase B"
+                    } else {
+                        "This WebView provider does not support MULTI_PROFILE. No web view was created."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(top = 8.dp)
                 )

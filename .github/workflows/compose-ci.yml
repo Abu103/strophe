@@ -1,7 +1,8 @@
 name: compose-ci
 
-# Compose prototype CI. Builds the debug APK in GitHub Actions only and
-# uploads it as an artifact. Never reads real site config or secrets.
+# Compose prototype CI. Builds the debug APK and androidTest APK, then runs
+# the profile isolation instrumentation phases on a hosted Android emulator.
+# Never reads real site config or secrets.
 
 on:
   push:
@@ -19,8 +20,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-debug-apk:
-    name: Build Compose prototype debug APK
+  compose-prototype:
+    name: Build and test Compose prototype
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -32,12 +33,47 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Check forbidden APIs and WebView construction
+        run: |
+          set -euo pipefail
+          SRC=android/app/src/main
+          forbidden='CookieManager\.getInstance|WebStorage\.getInstance|ServiceWorkerController\.getInstance|GeolocationPermissions\.getInstance|addJavascriptInterface|addWebMessageListener|addDocumentStartJavaScript'
+          if grep -R -nE "$forbidden" "$SRC"; then
+            echo "::error::Forbidden WebView profile API found in src/main"
+            exit 1
+          fi
+          matches="$(grep -R -nE '(^|[^A-Za-z0-9_])WebView\(' "$SRC" --include='*.kt' --include='*.java' || true)"
+          outside="$(printf '%s\n' "$matches" | grep -v '/ProfileWebViewFactory.kt:' || true)"
+          if [ -n "$outside" ]; then
+            echo "$outside"
+            echo "::error::WebView construction found outside ProfileWebViewFactory"
+            exit 1
+          fi
+          if [ -z "$matches" ]; then
+            echo "::error::ProfileWebViewFactory.kt must construct the WebView"
+            exit 1
+          fi
+          echo "Source checks passed."
+
+      - name: Enable KVM
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
       - name: Cache Android SDK packages
         id: cache-android-sdk
         uses: actions/cache@v6
         with:
           path: ~/android-sdk
-          key: compose-android-sdk-api35-build35-${{ runner.os }}-v1
+          key: compose-android-sdk-api35-build35-api36-google_apis-x86_64-${{ runner.os }}-v1
 
       - name: Install Android SDK packages
         env:
@@ -49,13 +85,15 @@ jobs:
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
           mkdir -p "$ANDROID_HOME"
-          if [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ] && [ -d /usr/local/lib/android/sdk/cmdline-tools ]; then
+          if [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" ] && [ -d /usr/local/lib/android/sdk/cmdline-tools ]; then
             mkdir -p "$ANDROID_HOME/cmdline-tools"
             cp -a /usr/local/lib/android/sdk/cmdline-tools/. "$ANDROID_HOME/cmdline-tools/"
           fi
           if [ "${SDK_CACHE_HIT:-false}" != "true" ]; then
-            SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+            SDKMANAGER="/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager"
             if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager || true)"; fi
             if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
               echo "sdkmanager not found" >&2
@@ -90,16 +128,17 @@ jobs:
             compose-gradle-${{ runner.os }}-8.9-
             gradle-${{ runner.os }}-8.9-
 
-      - name: Build debug APK
+      - name: Build debug and androidTest APKs
         working-directory: android
         run: |
           set -euo pipefail
           ANDROID_HOME="${ANDROID_HOME:-$HOME/android-sdk}"
           export ANDROID_HOME
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
-          gradle --no-daemon :app:assembleDebug
+          gradle --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
           test -f app/build/outputs/apk/debug/app-debug.apk
-          ls -l app/build/outputs/apk/debug/app-debug.apk
+          test -f app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          ls -l app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v7
@@ -107,3 +146,153 @@ jobs:
           name: compose-prototype-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Create and start Android emulator (API 36 google_apis x86_64)
+        env:
+          SDK_CACHE_HIT: ${{ steps.cache-android-sdk.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          ANDROID_HOME="${ANDROID_HOME:-$HOME/android-sdk}"
+          export ANDROID_HOME
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          unset XDG_CONFIG_HOME
+          SDKMANAGER_LOG="$RUNNER_TEMP/sdkmanager.log"
+          AVDMANAGER_LOG="$RUNNER_TEMP/avdmanager.log"
+          EMULATOR_LOG="$RUNNER_TEMP/emulator.log"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager"; fi
+          if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager || true)"; fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "sdkmanager not found" >&2
+            exit 1
+          fi
+          AVDMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          if [ ! -x "$AVDMANAGER" ]; then AVDMANAGER="/usr/local/lib/android/sdk/cmdline-tools/latest/bin/avdmanager"; fi
+          if [ ! -x "$AVDMANAGER" ]; then AVDMANAGER="$(command -v avdmanager || true)"; fi
+          if [ -z "$AVDMANAGER" ] || [ ! -x "$AVDMANAGER" ]; then
+            echo "avdmanager not found" >&2
+            exit 1
+          fi
+          EMULATOR="$(command -v emulator || true)"
+          if [ -z "$EMULATOR" ]; then EMULATOR="$ANDROID_HOME/emulator/emulator"; fi
+          if [ "${SDK_CACHE_HIT:-false}" != "true" ] || [ ! -x "$ANDROID_HOME/emulator/emulator" ] || [ ! -d "$ANDROID_HOME/system-images/android-36/google_apis/x86_64" ]; then
+            ( yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses ) 2>&1 | tee "$SDKMANAGER_LOG" >/dev/null || true
+            "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "emulator" "system-images;android-36;google_apis;x86_64" 2>&1 | tee -a "$SDKMANAGER_LOG"
+          fi
+          if [ -z "$EMULATOR" ] || [ ! -x "$EMULATOR" ]; then
+            EMULATOR="$(command -v emulator || true)"
+          fi
+          if [ -z "$EMULATOR" ] || [ ! -x "$EMULATOR" ]; then
+            EMULATOR="$ANDROID_HOME/emulator/emulator"
+          fi
+          DEVICE_ID=""
+          DEVICE_LIST="$("$AVDMANAGER" list device 2>/dev/null || true)"
+          DEVICE_LINE="$(printf '%s\n' "$DEVICE_LIST" | grep -i -E -m1 '^id: [0-9]+ or ".*pixel.*"' || true)"
+          if [ -n "$DEVICE_LINE" ]; then
+            DEVICE_ID="$(printf '%s\n' "$DEVICE_LINE" | sed -E 's/^id: ([0-9]+) or ".*"/\1/')"
+          fi
+          if [ -n "$DEVICE_ID" ]; then
+            echo "Using AVD device preset: $DEVICE_ID"
+            "$AVDMANAGER" create avd --force -n compose-api36 -k "system-images;android-36;google_apis;x86_64" --device "$DEVICE_ID" --path "$ANDROID_AVD_HOME/compose-api36.avd" < /dev/null 2>&1 | tee "$AVDMANAGER_LOG"
+          else
+            echo "No pixel device preset found; creating AVD without --device"
+            "$AVDMANAGER" create avd --force -n compose-api36 -k "system-images;android-36;google_apis;x86_64" --path "$ANDROID_AVD_HOME/compose-api36.avd" < /dev/null 2>&1 | tee "$AVDMANAGER_LOG"
+          fi
+          AVD_CONFIG="$ANDROID_AVD_HOME/compose-api36.avd/config.ini"
+          if grep -q '^disk\.dataPartition\.size=' "$AVD_CONFIG"; then
+            sed -i -E 's/^disk\.dataPartition\.size=.*/disk.dataPartition.size=2048M/' "$AVD_CONFIG"
+          else
+            echo 'disk.dataPartition.size=2048M' >> "$AVD_CONFIG"
+          fi
+          test -d "$ANDROID_AVD_HOME/compose-api36.avd"
+          test -f "$ANDROID_AVD_HOME/compose-api36.ini"
+          rm -rf "$HOME/.gradle" "$HOME/.cache" "$HOME/.npm"
+          rm -rf "$RUNNER_TEMP/gradle-8.9"
+          rm -rf "$ANDROID_HOME/platforms/android-35" "$ANDROID_HOME/build-tools/35.0.0" \
+            "$ANDROID_HOME/cmdline-tools" "$ANDROID_HOME/.temp" "$ANDROID_HOME/.downloadIntermediates" || true
+          df -h "$HOME"
+          nohup "$EMULATOR" -avd compose-api36 -no-window -no-boot-anim -gpu swiftshader_indirect -no-snapshot -partition-size 2048 > "$EMULATOR_LOG" 2>&1 < /dev/null &
+          EMULATOR_PID=$!
+          for i in $(seq 1 300); do
+            if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
+              echo "emulator exited before boot" >&2
+              tail -n 100 "$EMULATOR_LOG" >&2 || true
+              exit 1
+            fi
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+              break
+            fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
+          adb shell getprop ro.build.version.sdk
+          adb shell dumpsys webviewupdate | tee webviewupdate.txt
+
+      - name: Run profile isolation phases on emulator
+        run: |
+          set -euo pipefail
+          adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+          adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb reverse tcp:8750 tcp:8750
+          adb reverse tcp:8751 tcp:8751
+          adb reverse --list
+
+          state="$RUNNER_TEMP/probe-state.json"
+          server_pid=""
+          cleanup() {
+            if [ -n "$server_pid" ]; then kill "$server_pid" 2>/dev/null || true; fi
+          }
+          trap cleanup EXIT
+          python probe-server/probe_server.py --main-port 8750 --second-port 8751 --state-file "$state" > "$RUNNER_TEMP/probe-server.log" 2>&1 &
+          server_pid=$!
+          for i in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:8750/ >/dev/null 2>&1; then break; fi
+            sleep 0.2
+          done
+          curl -fsS http://127.0.0.1:8750/ >/dev/null
+
+          run="compose$(date +%s)"
+
+          run_phase() {
+            local phase="$1"
+            local out="$RUNNER_TEMP/instrument-$phase.txt"
+            if ! adb shell am instrument -w \
+              -e phase "$phase" \
+              -e run "$run" \
+              -e origin "http://localhost:8750" \
+              org.strophe.app.test/androidx.test.runner.AndroidJUnitRunner > "$out" 2>&1; then
+              tr -d '\r' < "$out" || true
+              echo "::error::am instrument returned nonzero for phase $phase"
+              return 1
+            fi
+            tr -d '\r' < "$out" | tee "$RUNNER_TEMP/instrument-$phase.clean.txt"
+            if grep -Eiq 'FAILURES|Process crashed|shortMsg=Process crashed|INSTRUMENTATION_FAILED' "$out"; then
+              echo "::error::instrumentation reported failures or a crash in phase $phase"
+              return 1
+            fi
+            if ! tr -d '\r' < "$out" | grep -q '^OK ('; then
+              echo "::error::instrumentation output has no OK ( line in phase $phase"
+              return 1
+            fi
+          }
+
+          run_phase first
+
+          adb shell am force-stop org.strophe.app
+          for i in $(seq 1 10); do
+            if [ -z "$(adb shell pidof org.strophe.app 2>/dev/null | tr -d '\r')" ]; then break; fi
+            sleep 1
+          done
+          if [ -n "$(adb shell pidof org.strophe.app 2>/dev/null | tr -d '\r')" ]; then
+            echo "::error::org.strophe.app still running after force-stop"
+            exit 1
+          fi
+          sleep 1
+
+          run_phase restore
+
+          adb shell am force-stop org.strophe.app || true
