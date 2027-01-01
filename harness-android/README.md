@@ -105,7 +105,9 @@ The workflow `.github/workflows/spike-ci.yml` runs these steps. CI never reads `
    adb shell dumpsys webviewupdate
    ```
 
-3. Push local config into app-private storage (never commit it, never bundle it):
+3. Add 5 to 8 sites. Two ways, same `files/spike.local.json`:
+   - On the phone: open the app, use **Edit sites** (or the setup screen shown when no config exists), enter one `https://` site per line, and tap **Save and start**. Only `Site-N` labels are used.
+   - Over adb: push a local `spike.local.json` as shown below. Never commit it or bundle it.
 
    ```powershell
    adb push spike.local.json /data/local/tmp/spike.local.json
