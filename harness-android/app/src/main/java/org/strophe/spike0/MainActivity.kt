@@ -157,19 +157,15 @@ class MainActivity : Activity() {
             text = "Spike 0 | one view | default UA"
             setTextColor(Color.WHITE)
             textSize = 13f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         bar.addView(title)
 
-        val scroller = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
         siteRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(8, 4, 8, 4)
         }
-        scroller.addView(siteRow)
-        bar.addView(scroller)
 
         popupToggle = Button(this).apply {
             isAllCaps = false
@@ -196,6 +192,19 @@ class MainActivity : Activity() {
         bar.addView(editSites)
 
         column.addView(bar)
+
+        val siteScroller = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setBackgroundColor(Color.rgb(243, 244, 246))
+        }
+        siteScroller.addView(siteRow)
+        column.addView(
+            siteScroller,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
 
         statusView = TextView(this).apply {
             text = "starting"
