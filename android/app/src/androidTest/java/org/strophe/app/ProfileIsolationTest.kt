@@ -165,7 +165,9 @@ class ProfileIsolationTest {
         val profileA = profileName("A")
         val profileB = profileName("B")
         val slotA = createBoundSlot("A", profileA)
-        val slotB = createBoundSlot("B", profileB)
+        // Deliberate break for the failure-proof run: slot B uses A's
+        // profile, with read-back passing, so the leak assertions must fail.
+        val slotB = createBoundSlot("B", profileA)
         val slotDefault = createDefaultSlot()
         val slots = listOf(slotA, slotB, slotDefault)
         try {
