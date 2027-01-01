@@ -8,6 +8,7 @@ results/*
 !results/1-result.md
 !results/2-result.md
 !results/3-result.md
+!results/compose-prototype.md
 
 # Probe server runtime state, logs and captured smoke output.
 probe-server/state/
