@@ -2,13 +2,20 @@ package org.strophe.spike0
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Message
 import android.text.InputType
 import android.util.Log
+import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -28,6 +35,7 @@ import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import kotlin.math.roundToInt
 
 /**
  * Spike 0 Android bare harness (Spike-0-only Kotlin fallback; see README.md).
@@ -42,6 +50,19 @@ class MainActivity : Activity() {
         private const val TAG = "Spike0Harness"
         private const val PLACEHOLDER_ORIGIN = "https://REPLACE.invalid"
         private const val CONFIG_NAME = "spike.local.json"
+        private const val PROBE_LABEL = "probe-local"
+
+        private val COLOR_BG = Color.parseColor("#F5F5F0")
+        private val COLOR_SURFACE = Color.parseColor("#FFFFFF")
+        private val COLOR_INK = Color.parseColor("#0F172A")
+        private val COLOR_MUTED = Color.parseColor("#475569")
+        private val COLOR_BORDER = Color.parseColor("#E2E8F0")
+        private val COLOR_ACCENT = Color.parseColor("#0F766E")
+        private val COLOR_ACCENT_SOFT = Color.parseColor("#E6F4F2")
+        private val COLOR_SUCCESS = Color.parseColor("#15803D")
+        private val COLOR_DANGER = Color.parseColor("#DC2626")
+        private val COLOR_DANGER_SOFT = Color.parseColor("#FEF2F2")
+        private val COLOR_HINT = Color.parseColor("#94A3B8")
     }
 
     private data class Site(val id: String, val origin: String)
@@ -51,16 +72,21 @@ class MainActivity : Activity() {
     private var mainWebView: WebView? = null
     private val overlays = ArrayList<FrameLayout>()
     private val overlayWebViews = HashMap<FrameLayout, WebView>()
+    private val siteChips = ArrayList<Pair<String, Button>>()
 
     private lateinit var root: FrameLayout
     private lateinit var contentContainer: FrameLayout
     private lateinit var siteRow: LinearLayout
+    private lateinit var siteScroller: HorizontalScrollView
+    private lateinit var statusRow: LinearLayout
     private lateinit var statusView: TextView
     private lateinit var popupToggle: Button
     private lateinit var featureBanner: TextView
+    private var editSitesButton: Button? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        styleSystemBars()
         secondViewMode = intent?.getBooleanExtra("second_view", false) ?: false
 
         val multiProfile = detectMultiProfile()
@@ -79,7 +105,7 @@ class MainActivity : Activity() {
                 showError("PROBE ERROR: probe_url must use localhost or 127.0.0.1")
                 return
             }
-            startLoadedSite(label = "probe-local", origin = probeUrl, isProbe = true)
+            startLoadedSite(label = PROBE_LABEL, origin = probeUrl, isProbe = true)
             return
         }
 
@@ -93,6 +119,75 @@ class MainActivity : Activity() {
         }
         buildSiteButtons(sites)
         startLoadedSite(label = sites[0].id, origin = sites[0].origin, isProbe = false)
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
+
+    private fun mediumTypeface(): Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+
+    private fun boldTypeface(): Typeface = Typeface.create("sans-serif", Typeface.BOLD)
+
+    private fun rounded(
+        color: Int,
+        radiusDp: Int,
+        strokeColor: Int? = null,
+        strokeDp: Int = 1
+    ): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(color)
+            if (strokeColor != null) {
+                setStroke(dp(strokeDp), strokeColor)
+            }
+        }
+    }
+
+    private fun ripple(normal: Drawable, rippleColor: Int): RippleDrawable {
+        return RippleDrawable(ColorStateList.valueOf(rippleColor), normal, null)
+    }
+
+    private fun stylePillButton(button: Button, label: String, filled: Boolean) {
+        button.text = label
+        button.isAllCaps = false
+        button.textSize = 13f
+        button.typeface = mediumTypeface()
+        button.minHeight = dp(48)
+        button.minWidth = 0
+        button.setPadding(dp(16), 0, dp(16), 0)
+        button.stateListAnimator = null
+        button.gravity = Gravity.CENTER
+        button.includeFontPadding = false
+        button.setTextColor(ColorStateList.valueOf(if (filled) COLOR_SURFACE else COLOR_INK))
+        button.background = if (filled) {
+            ripple(rounded(COLOR_ACCENT, 12), 0x40FFFFFF)
+        } else {
+            ripple(rounded(COLOR_SURFACE, 12, COLOR_BORDER, 1), 0x1F0F172A)
+        }
+    }
+
+    private fun styleSiteChip(chip: Button, selected: Boolean) {
+        chip.setTextColor(ColorStateList.valueOf(if (selected) COLOR_SURFACE else COLOR_INK))
+        chip.background = if (selected) {
+            ripple(rounded(COLOR_ACCENT, 12), 0x40FFFFFF)
+        } else {
+            ripple(rounded(COLOR_SURFACE, 12, COLOR_BORDER, 1), 0x1F0F172A)
+        }
+    }
+
+    private fun updateSiteChipStyles() {
+        for ((id, chip) in siteChips) {
+            styleSiteChip(chip, id == activeLabel)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun styleSystemBars() {
+        window.statusBarColor = COLOR_BG
+        window.navigationBarColor = COLOR_BG
+        var flags = window.decorView.systemUiVisibility
+        flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        window.decorView.systemUiVisibility = flags
     }
 
     private fun detectMultiProfile(): Boolean {
@@ -129,7 +224,10 @@ class MainActivity : Activity() {
     }
 
     private fun buildUi(multiProfile: Boolean, webViewVersion: String) {
-        root = FrameLayout(this)
+        root = FrameLayout(this).apply {
+            setBackgroundColor(COLOR_BG)
+            fitsSystemWindows = true
+        }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = FrameLayout.LayoutParams(
@@ -138,67 +236,90 @@ class MainActivity : Activity() {
             )
         }
 
-        featureBanner = TextView(this).apply {
-            text = "MULTI_PROFILE=$multiProfile | WebView=$webViewVersion"
-            textSize = 14f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(if (multiProfile) Color.rgb(22, 101, 52) else Color.rgb(185, 28, 28))
-            setPadding(24, 16, 24, 16)
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(COLOR_SURFACE)
         }
-        column.addView(featureBanner)
 
-        val bar = LinearLayout(this).apply {
+        val titleRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.rgb(17, 24, 39))
-            setPadding(16, 8, 16, 8)
+            setPadding(dp(20), dp(14), dp(16), 0)
         }
-        val title = TextView(this).apply {
-            text = "Spike 0 | one view | default UA"
-            setTextColor(Color.WHITE)
-            textSize = 13f
+        val titleBlock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        bar.addView(title)
-
-        siteRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(8, 4, 8, 4)
+        val kicker = TextView(this).apply {
+            text = "STROPHE  ·  STEP 1"
+            textSize = 11f
+            typeface = boldTypeface()
+            letterSpacing = 0.12f
+            setTextColor(COLOR_ACCENT)
+            includeFontPadding = false
         }
-
-        popupToggle = Button(this).apply {
-            isAllCaps = false
-            textSize = 12f
-            setOnClickListener {
-                secondViewMode = !secondViewMode
-                mainWebView?.webChromeClient = makeChromeClient()
-                updatePopupToggle()
-                Log.i(TAG, "popup mode switched to ${popupModeName()}")
-                statusView.text = "popup mode: ${popupModeName()}"
-            }
+        val title = TextView(this).apply {
+            text = "Sign-in check"
+            textSize = 22f
+            typeface = boldTypeface()
+            setTextColor(COLOR_INK)
+            includeFontPadding = false
+            setPadding(0, dp(4), 0, 0)
         }
-        bar.addView(popupToggle)
-        updatePopupToggle()
+        titleBlock.addView(kicker)
+        titleBlock.addView(title)
+        titleRow.addView(titleBlock)
 
         val editSites = Button(this).apply {
-            isAllCaps = false
-            textSize = 12f
-            text = "Edit sites"
+            stylePillButton(this, "Edit sites", filled = false)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(48)
+            )
+            contentDescription = "Edit site list"
             setOnClickListener {
                 showConfigEditor(null, hasExistingSites = currentSites().isNotEmpty())
             }
         }
-        bar.addView(editSites)
+        editSitesButton = editSites
+        titleRow.addView(editSites)
+        header.addView(titleRow)
 
-        column.addView(bar)
-
-        val siteScroller = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            setBackgroundColor(Color.rgb(243, 244, 246))
+        val featureRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(10))
         }
-        siteScroller.addView(siteRow)
-        column.addView(
+        val statusDot = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (multiProfile) COLOR_SUCCESS else COLOR_DANGER)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply {
+                marginEnd = dp(8)
+            }
+        }
+        featureRow.addView(statusDot)
+        featureBanner = TextView(this).apply {
+            val featureState = if (multiProfile) "available" else "unavailable"
+            text = "WebView $webViewVersion  ·  MULTI_PROFILE $featureState"
+            textSize = 12f
+            setTextColor(if (multiProfile) COLOR_MUTED else COLOR_DANGER)
+            includeFontPadding = false
+        }
+        featureRow.addView(featureBanner)
+        header.addView(featureRow)
+
+        siteRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), 0, dp(20), 0)
+        }
+        siteScroller = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(siteRow)
+        }
+        header.addView(
             siteScroller,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -206,16 +327,58 @@ class MainActivity : Activity() {
             )
         )
 
-        statusView = TextView(this).apply {
-            text = "starting"
-            textSize = 13f
-            setTextColor(Color.rgb(55, 65, 81))
-            setBackgroundColor(Color.rgb(243, 244, 246))
-            setPadding(24, 10, 24, 10)
+        statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(8), dp(16), dp(12))
         }
-        column.addView(statusView)
+        statusView = TextView(this).apply {
+            text = "Starting"
+            textSize = 13f
+            setTextColor(COLOR_MUTED)
+            includeFontPadding = false
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        statusRow.addView(statusView)
+
+        popupToggle = Button(this).apply {
+            isAllCaps = false
+            textSize = 12f
+            typeface = mediumTypeface()
+            minHeight = dp(48)
+            minWidth = 0
+            setPadding(dp(14), 0, dp(14), 0)
+            stateListAnimator = null
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(48)
+            )
+            setOnClickListener {
+                secondViewMode = !secondViewMode
+                mainWebView?.webChromeClient = makeChromeClient()
+                updatePopupToggle()
+                Log.i(TAG, "popup mode switched to ${popupModeName()}")
+                statusView.text = "${activeDisplayLabel()} · Popups ${popupModeName()}"
+            }
+        }
+        statusRow.addView(popupToggle)
+        updatePopupToggle()
+        header.addView(statusRow)
+
+        val divider = View(this).apply { setBackgroundColor(COLOR_BORDER) }
+        header.addView(
+            divider,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(1)
+            )
+        )
+        column.addView(header)
 
         contentContainer = FrameLayout(this).apply {
+            setBackgroundColor(COLOR_SURFACE)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
@@ -231,7 +394,14 @@ class MainActivity : Activity() {
     private fun popupModeName(): String = if (secondViewMode) "second-view" else "blocked"
 
     private fun updatePopupToggle() {
-        popupToggle.text = "Popup: ${popupModeName()} (tap to switch)"
+        popupToggle.text = if (secondViewMode) "Popups: second view" else "Popups: blocked"
+        popupToggle.contentDescription = "Popup mode ${popupModeName()}. Tap to switch."
+        popupToggle.setTextColor(if (secondViewMode) COLOR_ACCENT else COLOR_INK)
+        popupToggle.background = if (secondViewMode) {
+            ripple(rounded(COLOR_ACCENT_SOFT, 12, COLOR_ACCENT, 1), 0x1F0F172A)
+        } else {
+            ripple(rounded(COLOR_SURFACE, 12, COLOR_BORDER, 1), 0x1F0F172A)
+        }
     }
 
     private fun loadConfig(file: File): Pair<List<Site>?, String?> {
@@ -378,6 +548,10 @@ class MainActivity : Activity() {
     }
 
     private fun stopWebViews() {
+        try {
+            CookieManager.getInstance().flush()
+        } catch (_: Throwable) {
+        }
         for (overlay in overlays.toList()) {
             closeOverlay(overlay)
         }
@@ -390,40 +564,44 @@ class MainActivity : Activity() {
         }
         mainWebView = null
         contentContainer.removeAllViews()
+        siteChips.clear()
         siteRow.removeAllViews()
     }
 
     private fun showConfigEditor(error: String?, hasExistingSites: Boolean) {
         stopWebViews()
-        statusView.text = if (error == null) {
-            "Step 1: add 5 to 8 real sites, then sign in by hand"
-        } else {
-            "CONFIG ERROR: $error"
+        siteScroller.visibility = View.GONE
+        statusRow.visibility = View.GONE
+        editSitesButton?.visibility = View.GONE
+
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(COLOR_BG)
         }
-        val scroll = ScrollView(this)
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 24, 32, 24)
+            setPadding(dp(20), dp(20), dp(20), dp(32))
         }
         scroll.addView(form)
 
         val heading = TextView(this).apply {
-            text = "Step 1 sign-in harness"
-            textSize = 19f
-            setTextColor(Color.rgb(17, 24, 39))
+            text = "Add your sites"
+            textSize = 22f
+            typeface = boldTypeface()
+            setTextColor(COLOR_INK)
+            includeFontPadding = false
         }
         form.addView(heading)
 
         val instructions = TextView(this).apply {
-            text = "Enter 5 to 8 real sites, including Google, one per line:\n" +
-                "https://site-a.example\n" +
-                "https://site-b.example\n\n" +
-                "You can set the label with Site-2 https://site.example. " +
-                "URLs only become Site-1, Site-2, and so on. Sites stay on this phone in app-private storage and are never logged or committed. " +
+            text = "Enter 5 to 8 real sites, including Google, one per line. " +
+                "Just a URL becomes Site-1, Site-2, and so on. You can write " +
+                "Site-2 https://site.example to set the label.\n\n" +
+                "Sites stay on this phone in app-private storage and are never logged or committed. " +
                 "Default user agent, no injected scripts. Sign in by hand, then force-stop and relaunch to check persistence."
             textSize = 14f
-            setTextColor(Color.rgb(55, 65, 81))
-            setPadding(0, 12, 0, 16)
+            setTextColor(COLOR_MUTED)
+            setLineSpacing(0f, 1.25f)
+            setPadding(0, dp(10), 0, 0)
         }
         form.addView(instructions)
 
@@ -432,30 +610,56 @@ class MainActivity : Activity() {
                 InputType.TYPE_TEXT_VARIATION_URI or
                 InputType.TYPE_TEXT_FLAG_MULTI_LINE
             gravity = Gravity.TOP or Gravity.START
-            minLines = 8
-            textSize = 14f
+            minLines = 7
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextColor(COLOR_INK)
+            setHintTextColor(COLOR_HINT)
             hint = "https://...\nhttps://..."
+            setLineSpacing(0f, 1.25f)
+            background = rounded(COLOR_SURFACE, 14, COLOR_BORDER, 1)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(14) }
             setText(currentConfigText())
+            setOnFocusChangeListener { _, hasFocus ->
+                background = if (hasFocus) {
+                    rounded(COLOR_SURFACE, 14, COLOR_ACCENT, 2)
+                } else {
+                    rounded(COLOR_SURFACE, 14, COLOR_BORDER, 1)
+                }
+            }
         }
         form.addView(input)
 
         val errorView = TextView(this).apply {
             text = error ?: ""
             textSize = 13f
-            setTextColor(Color.rgb(185, 28, 28))
-            setPadding(0, 12, 0, 12)
+            setTextColor(COLOR_DANGER)
+            background = rounded(COLOR_DANGER_SOFT, 10)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+            visibility = if (error == null) View.GONE else View.VISIBLE
         }
         form.addView(errorView)
 
         val save = Button(this).apply {
-            isAllCaps = false
-            text = "Save and start"
+            stylePillButton(this, "Save and start", filled = true)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(52)
+            ).apply { topMargin = dp(20) }
             setOnClickListener {
                 val result = parseConfigText(input.text.toString())
                 val sites = result.first
                 val parseError = result.second
                 if (sites == null || parseError != null) {
                     errorView.text = parseError ?: "could not parse sites"
+                    errorView.visibility = View.VISIBLE
                     return@setOnClickListener
                 }
                 try {
@@ -464,6 +668,7 @@ class MainActivity : Activity() {
                     recreate()
                 } catch (e: Throwable) {
                     errorView.text = "could not save config (${e.javaClass.simpleName})"
+                    errorView.visibility = View.VISIBLE
                 }
             }
         }
@@ -471,8 +676,11 @@ class MainActivity : Activity() {
 
         if (hasExistingSites) {
             val cancel = Button(this).apply {
-                isAllCaps = false
-                text = "Cancel"
+                stylePillButton(this, "Cancel", filled = false)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(52)
+                ).apply { topMargin = dp(10) }
                 setOnClickListener { recreate() }
             }
             form.addView(cancel)
@@ -488,24 +696,45 @@ class MainActivity : Activity() {
     }
 
     private fun buildSiteButtons(sites: List<Site>) {
+        siteChips.clear()
         for (site in sites) {
-            val button = Button(this).apply {
+            val chip = Button(this).apply {
                 isAllCaps = false
                 text = site.id
-                textSize = 13f
+                textSize = 14f
+                typeface = mediumTypeface()
+                minHeight = dp(48)
+                minWidth = 0
+                setPadding(dp(18), 0, dp(18), 0)
+                stateListAnimator = null
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    dp(48)
+                ).apply { marginEnd = dp(8) }
+                contentDescription = "Open ${site.id}"
                 setOnClickListener {
                     activeLabel = site.id
-                    statusView.text = "${site.id} | popup=${popupModeName()}"
+                    updateSiteChipStyles()
+                    statusView.text = "${site.id} · Loading"
                     Log.i(TAG, "selected ${site.id}; loading with popup=${popupModeName()}")
                     mainWebView?.loadUrl(site.origin)
                 }
             }
-            siteRow.addView(button)
+            siteChips.add(site.id to chip)
+            siteRow.addView(chip)
         }
+        updateSiteChipStyles()
+    }
+
+    private fun activeDisplayLabel(): String {
+        return if (activeLabel == PROBE_LABEL) "Local probe" else activeLabel
     }
 
     private fun startLoadedSite(label: String, origin: String, isProbe: Boolean) {
         activeLabel = label
+        updateSiteChipStyles()
         val web = createWebView()
         mainWebView = web
         contentContainer.addView(
@@ -516,9 +745,9 @@ class MainActivity : Activity() {
             )
         )
         statusView.text = if (isProbe) {
-            "probe mode | popup=${popupModeName()}"
+            "Local probe · Loading"
         } else {
-            "$label | popup=${popupModeName()}"
+            "$label · Loading"
         }
         Log.i(TAG, "${if (isProbe) "probe page" else label} load started; popup=${popupModeName()}")
         web.loadUrl(origin)
@@ -530,9 +759,10 @@ class MainActivity : Activity() {
         val errorView = TextView(this).apply {
             text = "$message\n\nNo site was opened. Only Site-N labels are logged; origins stay in local config."
             textSize = 16f
-            setTextColor(Color.rgb(153, 27, 27))
-            setBackgroundColor(Color.WHITE)
-            setPadding(32, 32, 32, 32)
+            setTextColor(COLOR_DANGER)
+            setBackgroundColor(COLOR_SURFACE)
+            setLineSpacing(0f, 1.3f)
+            setPadding(dp(24), dp(24), dp(24), dp(24))
             gravity = Gravity.TOP or Gravity.START
         }
         contentContainer.addView(
@@ -572,7 +802,7 @@ class MainActivity : Activity() {
 
     private fun showSecondView(second: WebView) {
         val overlay = FrameLayout(this).apply {
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(COLOR_SURFACE)
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -588,23 +818,48 @@ class MainActivity : Activity() {
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.rgb(31, 41, 55))
-            setPadding(16, 8, 16, 8)
+            setBackgroundColor(COLOR_SURFACE)
+            setPadding(dp(20), dp(8), dp(12), dp(8))
         }
-        val label = TextView(this).apply {
-            text = "Second view (popup retry, same store)"
-            setTextColor(Color.WHITE)
-            textSize = 13f
+        val labelBlock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        header.addView(label)
+        val label = TextView(this).apply {
+            text = "Popup"
+            setTextColor(COLOR_INK)
+            textSize = 15f
+            typeface = boldTypeface()
+            includeFontPadding = false
+        }
+        val subtitle = TextView(this).apply {
+            text = "Same profile store"
+            setTextColor(COLOR_MUTED)
+            textSize = 12f
+            includeFontPadding = false
+            setPadding(0, dp(2), 0, 0)
+        }
+        labelBlock.addView(label)
+        labelBlock.addView(subtitle)
+        header.addView(labelBlock)
         val close = Button(this).apply {
-            text = "Close"
-            isAllCaps = false
+            stylePillButton(this, "Close", filled = false)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(48)
+            )
             setOnClickListener { closeOverlay(overlay) }
         }
         header.addView(close)
         column.addView(header)
+        val divider = View(this).apply { setBackgroundColor(COLOR_BORDER) }
+        column.addView(
+            divider,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(1)
+            )
+        )
         column.addView(
             second,
             LinearLayout.LayoutParams(
@@ -648,7 +903,7 @@ class MainActivity : Activity() {
     private inner class HarnessWebViewClient : WebViewClient() {
         override fun onPageFinished(view: WebView?, url: String?) {
             super.onPageFinished(view, url)
-            statusView.text = "${activeLabel} | loaded | popup=${popupModeName()}"
+            statusView.text = "${activeDisplayLabel()} · Loaded"
             Log.i(TAG, "page finished for $activeLabel; popup=${popupModeName()}")
         }
 
@@ -659,7 +914,7 @@ class MainActivity : Activity() {
         ) {
             super.onReceivedError(view, request, error)
             if (request?.isForMainFrame == true) {
-                statusView.text = "${activeLabel} | load failed (details redacted)"
+                statusView.text = "${activeDisplayLabel()} · Load failed (details redacted)"
                 Log.w(TAG, "page load failed for $activeLabel (details redacted)")
             }
         }
