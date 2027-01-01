@@ -125,6 +125,9 @@ class ProfileWebViewFactory(
         view.settings.javaScriptEnabled = true
         view.settings.domStorageEnabled = true
         view.settings.cacheMode = WebSettings.LOAD_DEFAULT
+        view.settings.setSupportMultipleWindows(true)
+        view.settings.javaScriptCanOpenWindowsAutomatically = true
+        view.settings.mediaPlaybackRequiresUserGesture = false
         @Suppress("DEPRECATION")
         view.settings.setGeolocationEnabled(false)
         profile.cookieManager.setAcceptCookie(true)
