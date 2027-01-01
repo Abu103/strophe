@@ -3,8 +3,10 @@ package org.strophe.app
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Looper
+import android.os.Message
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ServiceWorkerController
 import android.webkit.WebChromeClient
@@ -18,6 +20,15 @@ import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import java.net.HttpURLConnection
+import java.net.URL
+
+data class ProfileFetchResult(
+    val statusCode: Int,
+    val finalUrl: String,
+    val body: String,
+    val cookieHeaderSent: Boolean
+)
 
 /**
  * The only class in src/main allowed to construct a WebView.
@@ -28,7 +39,10 @@ import androidx.webkit.WebViewFeature
  */
 class ProfileWebViewFactory(
     private val context: Context,
-    private val readBackName: (WebView) -> String? = { WebViewCompat.getProfile(it)?.name }
+    private val readBackName: (WebView) -> String? = { WebViewCompat.getProfile(it)?.name },
+    internal val permissionHandler: ProfilePermissionHandler =
+        AlertDialogProfilePermissionHandler(context),
+    internal val permissionStore: ProfilePermissionStore = ProfilePermissionStore(context)
 ) {
     sealed class Result {
         data class Success(val bound: BoundWebView) : Result()
@@ -111,6 +125,8 @@ class ProfileWebViewFactory(
         view.settings.javaScriptEnabled = true
         view.settings.domStorageEnabled = true
         view.settings.cacheMode = WebSettings.LOAD_DEFAULT
+        @Suppress("DEPRECATION")
+        view.settings.setGeolocationEnabled(false)
         profile.cookieManager.setAcceptCookie(true)
     }
 
@@ -149,32 +165,105 @@ class BoundWebView internal constructor(
 ) {
     private var current: ProfileWebViewFactory.RawBinding = initial
     private var clientDelegate: WebViewClient? = null
+    private var chromeDelegate: WebChromeClient? = null
+    private val popups = ArrayList<BoundWebView>()
+    private var destroyed = false
 
     var onRendererRebuilt: ((BoundWebView) -> Unit)? = null
     var onRendererRebuildFailed: ((String) -> Unit)? = null
+    var onPopupCreated: ((BoundWebView) -> Unit)? = null
 
     val profileName: String get() = current.profileName
-    val webView: WebView? get() = current.view
+    val webView: WebView? get() = if (destroyed) null else current.view
     val cookieManager: CookieManager get() = current.profile.cookieManager
     val webStorage: WebStorage get() = current.profile.webStorage
     val serviceWorkerController: ServiceWorkerController get() = current.profile.serviceWorkerController
     val geolocationPermissions: GeolocationPermissions get() = current.profile.geolocationPermissions
 
     init {
-        installClient(current.view)
+        installView(current.view)
     }
 
     fun setWebViewClient(client: WebViewClient) {
         clientDelegate = client
-        installClient(current.view)
+        if (!destroyed) installView(current.view)
     }
 
     fun setWebChromeClient(client: WebChromeClient) {
-        current.view.webChromeClient = client
+        chromeDelegate = client
+        if (!destroyed) installView(current.view)
+    }
+
+    fun destroy() {
+        if (destroyed) return
+        destroyed = true
+        for (popup in popups.toList()) {
+            popup.destroy()
+        }
+        popups.clear()
+        try {
+            current.view.stopLoading()
+        } catch (_: Throwable) {
+        }
+        try {
+            current.view.destroy()
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Fetches a URL in-app with this profile's cookies. Redirects are followed
+     * manually. A redirect to another origin drops the Cookie header.
+     */
+    fun fetchWithProfileCookies(urlString: String): ProfileFetchResult {
+        var currentUrl = URL(urlString)
+        val initialOrigin = originOf(currentUrl)
+        var redirects = 0
+        while (true) {
+            var sentCookie = false
+            var nextUrl: URL? = null
+            var result: ProfileFetchResult? = null
+            val connection = currentUrl.openConnection() as HttpURLConnection
+            try {
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = 10000
+                connection.readTimeout = 15000
+                connection.requestMethod = "GET"
+                if (originOf(currentUrl) == initialOrigin) {
+                    val header = try {
+                        cookieManager.getCookie(currentUrl.toString())
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (!header.isNullOrEmpty()) {
+                        connection.setRequestProperty("Cookie", header)
+                        sentCookie = true
+                    }
+                }
+                val code = connection.responseCode
+                val location = if (code in 300..399) connection.getHeaderField("Location") else null
+                if (code in 300..399 && !location.isNullOrEmpty()) {
+                    if (redirects >= 5) {
+                        result = ProfileFetchResult(code, currentUrl.toString(), "", sentCookie)
+                    } else {
+                        nextUrl = URL(currentUrl, location)
+                    }
+                } else {
+                    val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                    val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                    result = ProfileFetchResult(code, currentUrl.toString(), body, sentCookie)
+                }
+            } finally {
+                connection.disconnect()
+            }
+            result?.let { return it }
+            currentUrl = nextUrl ?: return ProfileFetchResult(0, currentUrl.toString(), "", sentCookie)
+            redirects++
+        }
     }
 
     internal fun onRendererGone(view: WebView) {
-        if (view !== current.view) return
+        if (view !== current.view || destroyed) return
         try {
             view.stopLoading()
         } catch (_: Throwable) {
@@ -186,15 +275,29 @@ class BoundWebView internal constructor(
         when (val rebuilt = factory.bind(current.profileName)) {
             is ProfileWebViewFactory.BindResult.Ok -> {
                 current = rebuilt.raw
-                installClient(current.view)
+                installView(current.view)
                 onRendererRebuilt?.invoke(this)
             }
             is ProfileWebViewFactory.BindResult.Error -> onRendererRebuildFailed?.invoke(rebuilt.message)
         }
     }
 
-    private fun installClient(view: WebView) {
+    private fun installView(view: WebView) {
         view.webViewClient = RendererAwareClient(clientDelegate)
+        view.webChromeClient = ProfileChromeClient(chromeDelegate)
+        view.setDownloadListener { url, _, _, _, _ ->
+            Thread {
+                try {
+                    fetchWithProfileCookies(url)
+                } catch (_: Throwable) {
+                }
+            }.start()
+        }
+    }
+
+    private fun originOf(url: URL): String {
+        val port = if (url.port == -1) url.defaultPort else url.port
+        return "${url.protocol}://${url.host}:$port"
     }
 
     private inner class RendererAwareClient(
@@ -226,6 +329,90 @@ class BoundWebView internal constructor(
             request: WebResourceRequest?
         ): Boolean {
             return delegate?.shouldOverrideUrlLoading(view, request) ?: false
+        }
+    }
+
+    private inner class ProfileChromeClient(
+        private val delegate: WebChromeClient?
+    ) : WebChromeClient() {
+        override fun onCreateWindow(
+            view: WebView?,
+            isDialog: Boolean,
+            isUserGesture: Boolean,
+            resultMsg: Message?
+        ): Boolean {
+            if (resultMsg == null) return false
+            val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+            return when (val result = factory.bind(current.profileName)) {
+                is ProfileWebViewFactory.BindResult.Ok -> {
+                    val child = BoundWebView(factory, result.raw)
+                    popups.add(child)
+                    onPopupCreated?.invoke(child)
+                    transport.webView = result.raw.view
+                    resultMsg.sendToTarget()
+                    true
+                }
+                is ProfileWebViewFactory.BindResult.Error -> false
+            }
+        }
+
+        override fun onPermissionRequest(request: PermissionRequest?) {
+            if (request == null) {
+                return
+            }
+            val kinds = ArrayList<String>()
+            val resources = ArrayList<String>()
+            for (resource in request.resources) {
+                when (resource) {
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
+                        kinds.add("camera")
+                        resources.add(resource)
+                    }
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
+                        kinds.add("microphone")
+                        resources.add(resource)
+                    }
+                }
+            }
+            if (resources.isEmpty() || kinds.isEmpty()) {
+                request.deny()
+                return
+            }
+            val origin = request.origin?.toString() ?: ""
+            if (origin.isEmpty()) {
+                request.deny()
+                return
+            }
+            val store = factory.permissionStore
+            val undecided = kinds.filter { !store.decided(current.profileName, origin, it) }
+            if (undecided.isEmpty()) {
+                if (kinds.all { store.allowed(current.profileName, origin, it) }) {
+                    request.grant(resources.toTypedArray())
+                } else {
+                    request.deny()
+                }
+                return
+            }
+            try {
+                factory.permissionHandler.ask(current.profileName, origin, undecided) { allowed ->
+                    if (allowed) {
+                        store.remember(current.profileName, origin, undecided, true)
+                        request.grant(resources.toTypedArray())
+                    } else {
+                        store.remember(current.profileName, origin, undecided, false)
+                        request.deny()
+                    }
+                }
+            } catch (_: Throwable) {
+                request.deny()
+            }
+        }
+
+        override fun onGeolocationPermissionsShowPrompt(
+            origin: String?,
+            callback: GeolocationPermissions.Callback?
+        ) {
+            callback?.invoke(origin, false, false)
         }
     }
 }

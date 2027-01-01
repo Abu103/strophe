@@ -2,11 +2,14 @@ package org.strophe.app
 
 import android.app.Activity
 import android.content.Intent
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,7 +21,13 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.net.URL
+import java.util.Collections
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class ProfileIsolationTest {
@@ -43,6 +52,7 @@ class ProfileIsolationTest {
     private lateinit var origin: String
     private lateinit var activity: Activity
     private lateinit var factory: ProfileWebViewFactory
+    private lateinit var permissionHandler: RecordingPermissionHandler
 
     private class Slot(
         val label: String,
@@ -50,6 +60,28 @@ class ProfileIsolationTest {
         val cookieManager: CookieManager,
         val bound: BoundWebView?
     )
+
+    private data class PermissionPrompt(
+        val profileName: String,
+        val origin: String,
+        val kinds: List<String>
+    )
+
+    private class RecordingPermissionHandler : ProfilePermissionHandler {
+        val prompts: MutableList<PermissionPrompt> =
+            Collections.synchronizedList(ArrayList())
+        var allowProfile: (String) -> Boolean = { false }
+
+        override fun ask(
+            profileName: String,
+            origin: String,
+            kinds: List<String>,
+            onResult: (Boolean) -> Unit
+        ) {
+            prompts.add(PermissionPrompt(profileName, origin, kinds.toList()))
+            onResult(allowProfile(profileName))
+        }
+    }
 
     @Before
     fun setUp() {
@@ -64,7 +96,10 @@ class ProfileIsolationTest {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         activity = instrumentation.startActivitySync(intent)
             ?: throw AssertionError("could not start MainActivity")
-        factory = ProfileWebViewFactory(activity)
+        permissionHandler = RecordingPermissionHandler().apply {
+            allowProfile = { profile -> profile.endsWith("_A") }
+        }
+        factory = ProfileWebViewFactory(activity, permissionHandler = permissionHandler)
     }
 
     @After
@@ -181,6 +216,13 @@ class ProfileIsolationTest {
 
             val verdict = getResults()
             assertIsolation(verdict, "first")
+
+            testPopupProfile(slotA, profileA)
+            testPermissionAskedAgainInB(slotA, slotB, profileA, profileB)
+            testDownloadCookieSeparation(slotA, slotB, slotDefault)
+            testCrossOriginRedirectDropsCookies(slotA)
+            testQueueDeleteForRestart()
+
             flushAndLeave(slots)
         } finally {
             destroySlots(slots)
@@ -188,6 +230,7 @@ class ProfileIsolationTest {
     }
 
     private fun runRestore() {
+        assertQueuedDeleteProcessed()
         val profileA = profileName("A")
         val profileB = profileName("B")
         val slotA = createBoundSlot("A", profileA)
@@ -211,6 +254,265 @@ class ProfileIsolationTest {
         } finally {
             destroySlots(slots)
         }
+    }
+
+    private fun testPopupProfile(slotA: Slot, profileA: String) {
+        val host = FrameLayout(activity)
+        onMain {
+            activity.addContentView(
+                host,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+        val popupProfiles = Collections.synchronizedList(ArrayList<String>())
+        slotA.bound!!.onPopupCreated = { child ->
+            popupProfiles.add(child.profileName)
+            val childView = child.webView
+            if (childView != null) {
+                (childView.parent as? ViewGroup)?.removeView(childView)
+                host.addView(
+                    childView,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+            }
+        }
+        val start = getReports().length()
+        load(slotA, "/popup?run=$runId&slot=A&auto=1&t=${System.nanoTime()}")
+        waitForNewReport(start, "popup report from slot A") { report ->
+            report.optString("type") == "popup" &&
+                report.optString("slot") == "A" &&
+                report.optJSONObject("payload")?.optString("via") == "window.open"
+        }
+        assertTrue(
+            "popup child should use opener profile $profileA, got $popupProfiles",
+            popupProfiles.isNotEmpty() && popupProfiles.all { it == profileA }
+        )
+        val verdict = getResults()
+        val check = findCheck(verdict, "popup:A:window.open")
+        assertTrue(
+            "popup:A:window.open should pass: $check",
+            check?.optBoolean("ok", false) == true
+        )
+    }
+
+    private fun testPermissionAskedAgainInB(
+        slotA: Slot,
+        slotB: Slot,
+        profileA: String,
+        profileB: String
+    ) {
+        permissionHandler.prompts.clear()
+        permissionHandler.allowProfile = { profile -> profile.endsWith("_A") }
+
+        val beforeA = getReports().length()
+        load(slotA, "/perm?run=$runId&slot=A&auto=1&t=${System.nanoTime()}")
+        val reportA = waitForNewReport(beforeA, "permission report from A") { report ->
+            report.optString("type") == "perm" && report.optString("slot") == "A"
+        }
+        val outcomeA = reportA.optJSONObject("payload")?.optString("outcome")
+        assertEquals("A permission outcome", "granted", outcomeA)
+        val promptsA = permissionHandler.prompts.count { it.profileName == profileA }
+        assertTrue("A should be prompted once, got $promptsA", promptsA >= 1)
+
+        val beforeB = getReports().length()
+        load(slotB, "/perm?run=$runId&slot=B&auto=1&t=${System.nanoTime()}")
+        val reportB = waitForNewReport(beforeB, "permission report from B") { report ->
+            report.optString("type") == "perm" && report.optString("slot") == "B"
+        }
+        val outcomeB = reportB.optJSONObject("payload")?.optString("outcome")
+        assertEquals("B permission outcome", "denied", outcomeB)
+        val promptsB = permissionHandler.prompts.count { it.profileName == profileB }
+        assertTrue("B should be asked again, got $promptsB", promptsB >= 1)
+    }
+
+    private fun testDownloadCookieSeparation(slotA: Slot, slotB: Slot, slotDefault: Slot) {
+        val responseA = slotA.bound!!.fetchWithProfileCookies(
+            "$origin/download?run=$runId&slot=A&t=${System.nanoTime()}"
+        )
+        val responseB = slotB.bound!!.fetchWithProfileCookies(
+            "$origin/download?run=$runId&slot=B&t=${System.nanoTime()}"
+        )
+        val defaultCookie = CookieManager.getInstance().getCookie("$origin/")
+        val codeDefault = fetchStatusWithCookie(
+            "$origin/download?run=$runId&slot=Default&t=${System.nanoTime()}",
+            defaultCookie
+        )
+        assertEquals("A download status", 200, responseA.statusCode)
+        assertEquals("B download status", 200, responseB.statusCode)
+        assertEquals("Default download status", 401, codeDefault)
+
+        val verdict = getResults()
+        val downloads = verdict.optJSONArray("downloads") ?: JSONArray()
+        val bySlot = HashMap<String, JSONObject>()
+        for (i in 0 until downloads.length()) {
+            val item = downloads.getJSONObject(i)
+            val label = item.optString("slot")
+            if (label in SLOT_LABELS) bySlot[label] = item
+        }
+        assertTrue(
+            "A download must be authorized: ${bySlot["A"]}",
+            bySlot["A"]?.optBoolean("authorized", false) == true
+        )
+        assertTrue(
+            "B download must be authorized: ${bySlot["B"]}",
+            bySlot["B"]?.optBoolean("authorized", false) == true
+        )
+        assertTrue(
+            "Default download must be unauthorized: ${bySlot["Default"]}",
+            bySlot["Default"]?.optBoolean("authorized", true) == false
+        )
+        val defaultNames = bySlot["Default"]?.optJSONArray("cookie_names_seen")?.length() ?: -1
+        assertEquals("Default download must send no cookies", 0, defaultNames)
+    }
+
+    private fun fetchStatusWithCookie(urlString: String, cookie: String?): Int {
+        val connection = URL(urlString).openConnection() as HttpURLConnection
+        try {
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 10000
+            connection.readTimeout = 15000
+            connection.requestMethod = "GET"
+            if (!cookie.isNullOrEmpty()) {
+                connection.setRequestProperty("Cookie", cookie)
+            }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            stream?.use { it.readBytes() }
+            return code
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun testCrossOriginRedirectDropsCookies(slotA: Slot) {
+        val server1 = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val server2 = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val port1 = server1.localPort
+        val port2 = server2.localPort
+        val cookie1 = AtomicReference("")
+        val cookie2 = AtomicReference("")
+
+        val thread1 = Thread {
+            try {
+                server1.soTimeout = 10000
+                server1.accept().use { socket ->
+                    cookie1.set(readCookieHeader(socket))
+                    val body = ("HTTP/1.1 302 Found\r\n" +
+                        "Location: http://127.0.0.1:$port2/final\r\n" +
+                        "Content-Length: 0\r\n" +
+                        "Connection: close\r\n\r\n").toByteArray(Charsets.ISO_8859_1)
+                    socket.getOutputStream().write(body)
+                    socket.getOutputStream().flush()
+                }
+            } catch (t: Throwable) {
+                cookie1.set("ERROR:${t.javaClass.simpleName}")
+            }
+        }
+        val thread2 = Thread {
+            try {
+                server2.soTimeout = 10000
+                server2.accept().use { socket ->
+                    cookie2.set(readCookieHeader(socket))
+                    val bodyText = "final-ok"
+                    val body = ("HTTP/1.1 200 OK\r\n" +
+                        "Content-Type: text/plain\r\n" +
+                        "Content-Length: ${bodyText.length}\r\n" +
+                        "Connection: close\r\n\r\n" +
+                        bodyText).toByteArray(Charsets.ISO_8859_1)
+                    socket.getOutputStream().write(body)
+                    socket.getOutputStream().flush()
+                }
+            } catch (t: Throwable) {
+                cookie2.set("ERROR:${t.javaClass.simpleName}")
+            }
+        }
+        thread1.start()
+        thread2.start()
+        try {
+            val set = onMain {
+                slotA.bound!!.cookieManager.setCookie(
+                    "http://127.0.0.1:$port1/",
+                    "redirect_probe=secret; Path=/"
+                )
+            }
+            assertTrue("profile cookie should be stored for redirect server", set)
+            val result = slotA.bound!!.fetchWithProfileCookies("http://127.0.0.1:$port1/start")
+            thread1.join(5000)
+            thread2.join(5000)
+            assertTrue("server1 thread finished", !thread1.isAlive)
+            assertTrue("server2 thread finished", !thread2.isAlive)
+            assertEquals("final status", 200, result.statusCode)
+            assertTrue(
+                "first hop should send the profile cookie, got: ${cookie1.get()}",
+                cookie1.get().contains("redirect_probe=secret")
+            )
+            assertTrue(
+                "cross-origin redirect must not send cookies, got: ${cookie2.get()}",
+                cookie2.get().isEmpty()
+            )
+        } finally {
+            try {
+                server1.close()
+            } catch (_: Throwable) {
+            }
+            try {
+                server2.close()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun readCookieHeader(socket: Socket): String {
+        val reader = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+        var cookie = ""
+        while (true) {
+            val line = reader.readLine() ?: break
+            if (line.isEmpty()) break
+            if (line.lowercase(Locale.US).startsWith("cookie:")) {
+                cookie = line.substringAfter(":").trim()
+            }
+        }
+        return cookie
+    }
+
+    private fun testQueueDeleteForRestart() {
+        val tempName = "compose_${runId}_Delete"
+        val result = onMain { factory.create(tempName) }
+        val bound = when (result) {
+            is ProfileWebViewFactory.Result.Success -> result.bound
+            is ProfileWebViewFactory.Result.Failure -> {
+                throw AssertionError("delete test profile failed to bind: ${result.error}")
+            }
+        }
+        onMain { bound.webView?.loadUrl("$origin/") }
+        Thread.sleep(500)
+        val error = ProfileDeletion.queue(activity, tempName)
+        assertNull("queued delete should persist: $error", error)
+        assertTrue(
+            "temp profile should be pending delete",
+            ProfileDeletion.pending(activity).contains(tempName)
+        )
+        bound.destroy()
+    }
+
+    private fun assertQueuedDeleteProcessed() {
+        val tempName = "compose_${runId}_Delete"
+        val pending = ProfileDeletion.pending(activity)
+        assertTrue(
+            "queued delete should be drained at startup, still pending: $pending",
+            !pending.contains(tempName)
+        )
+        val names = onMain { ProfileStore.getInstance().getAllProfileNames().toList() }
+        assertTrue(
+            "deleted profile should be gone at startup: $names",
+            !names.contains(tempName)
+        )
     }
 
     private fun flushAndLeave(slots: List<Slot>) {
@@ -242,13 +544,18 @@ class ProfileIsolationTest {
         try {
             onMain {
                 for (slot in slots) {
-                    try {
-                        slot.webView.stopLoading()
-                    } catch (_: Throwable) {
-                    }
-                    try {
-                        slot.webView.destroy()
-                    } catch (_: Throwable) {
+                    val bound = slot.bound
+                    if (bound != null) {
+                        bound.destroy()
+                    } else {
+                        try {
+                            slot.webView.stopLoading()
+                        } catch (_: Throwable) {
+                        }
+                        try {
+                            slot.webView.destroy()
+                        } catch (_: Throwable) {
+                        }
                     }
                 }
             }

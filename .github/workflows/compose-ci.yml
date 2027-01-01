@@ -237,6 +237,8 @@ jobs:
           set -euo pipefail
           adb install -r android/app/build/outputs/apk/debug/app-debug.apk
           adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb shell pm grant org.strophe.app android.permission.CAMERA
+          adb shell pm grant org.strophe.app android.permission.RECORD_AUDIO
           adb reverse tcp:8750 tcp:8750
           adb reverse tcp:8751 tcp:8751
           adb reverse --list
